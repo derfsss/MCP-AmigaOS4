@@ -50,6 +50,7 @@ from pydantic import BaseModel, Field
 from ..config import InputConfig
 from ..errors import InvalidParams, NotCapable
 from ..fleet import Fleet
+from .wb import check_screen_name, require_screen_select
 
 # ---- result models -------------------------------------------------
 
@@ -89,6 +90,11 @@ class MouseResult(InputResult):
     #: Pointer position actually achieved, read back after the move.
     x: int | None = None
     y: int | None = None
+    #: The screen the events went to (its public name, else its title).
+    #: MCPd 2.6+.
+    screen: str | None = None
+    #: input.screen_to_front: whether it was already in front.
+    was_front: bool | None = None
 
 
 class InputState(BaseModel):
@@ -98,6 +104,11 @@ class InputState(BaseModel):
     pointer_y: int | None = None
     frontmost_screen: str | None = None
     active_screen: str | None = None
+    #: Public names (None for a private screen) and the default public
+    #: screen. MCPd 2.6+.
+    frontmost_public_name: str | None = None
+    active_public_name: str | None = None
+    default_public_screen: str | None = None
     active_window: str | None = None
     active_window_left: int | None = None
     active_window_top: int | None = None
@@ -230,6 +241,47 @@ def normalise_keys(
 # ---- read-only (no confirm) ----------------------------------------
 
 
+async def _screen_params(
+    fleet: Fleet, target: str, params: dict[str, object],
+    screen: str | None, to_front: bool,
+) -> None:
+    """Add the `screen` / `to_front` selector to a mouse call.
+
+    Mouse events act on the frontmost screen. With `screen` (a public
+    name) the daemon refuses if that screen is not in front, or brings
+    it there first when `to_front` is true. Without `screen` nothing is
+    sent and the call acts on whatever is in front, as before.
+    """
+    if screen is None:
+        if to_front:
+            raise InvalidParams("to_front needs screen")
+        return
+    check_screen_name(screen)
+    await require_screen_select(fleet.mcpd(target), target)
+    params["screen"] = screen
+    if to_front:
+        params["to_front"] = True
+
+
+async def input_screen_to_front(
+    fleet: Fleet, target: str, *, screen: str,
+) -> MouseResult:
+    """Bring a public screen to the front, so the mouse tools act on it.
+
+    With one monitor this hides the screen that was in front; with
+    several, each monitor shows its own frontmost screen and this picks
+    the one the pointer is on. No confirm: it commits nothing in any
+    program. The result says whether it already was in front.
+    """
+    _resolve_input(fleet, target)
+    check_screen_name(screen)
+    raw = await fleet.mcpd(target).request(
+        "input.screen_to_front", {"screen": screen})
+    return MouseResult.model_validate(
+        {**raw, "target": target, "op": "screen_to_front"}
+    )
+
+
 async def input_state(fleet: Fleet, target: str) -> InputState:
     """Pointer position, focused window, and screen geometry.
 
@@ -249,6 +301,8 @@ async def input_mouse_move(
     absolute_mode: str = "delta",
     steps: int = 1,
     delay_ms: int | None = None,
+    screen: str | None = None,
+    to_front: bool = False,
 ) -> MouseResult:
     """Move the pointer. No confirm — motion commits nothing.
 
@@ -289,6 +343,7 @@ async def input_mouse_move(
             params["dx"] = int(dx)
         if dy is not None:
             params["dy"] = int(dy)
+    await _screen_params(fleet, target, params, screen, to_front)
 
     raw = await fleet.mcpd(target).request("input.mouse_move", params)
     return MouseResult.model_validate(
@@ -301,6 +356,8 @@ async def input_scroll(
     clicks: int = 1, direction: str = "down",
     delay_ms: int | None = None,
     style: str = "native",
+    screen: str | None = None,
+    to_front: bool = False,
 ) -> MouseResult:
     """Mouse wheel. No confirm — scrolling commits nothing.
 
@@ -319,13 +376,15 @@ async def input_scroll(
     if style not in ("native", "newmouse"):
         raise InvalidParams('style must be "native" or "newmouse"')
 
-    raw = await fleet.mcpd(target).request("input.scroll", {
+    params: dict[str, object] = {
         "clicks": clicks,
         "direction": direction,
         "style": style,
         "delay_ms": delay_ms if delay_ms is not None
         else cfg.default_delay_ms,
-    })
+    }
+    await _screen_params(fleet, target, params, screen, to_front)
+    raw = await fleet.mcpd(target).request("input.scroll", params)
     return MouseResult.model_validate(
         {**raw, "target": target, "op": "scroll"}
     )
@@ -418,6 +477,7 @@ async def input_click(
     button: str = "left", count: int = 1,
     x: int | None = None, y: int | None = None,
     delay_ms: int | None = None, confirm: bool = False,
+    screen: str | None = None, to_front: bool = False,
 ) -> MouseResult:
     """Click at the pointer, or at `x`/`y` if given. Requires
     `confirm=True` — the click lands on whatever is under the pointer,
@@ -443,6 +503,7 @@ async def input_click(
     if x is not None:
         params["x"] = int(x)
         params["y"] = int(y)  # type: ignore[arg-type]
+    await _screen_params(fleet, target, params, screen, to_front)
 
     raw = await fleet.mcpd(target).request("input.click", params)
     return MouseResult.model_validate(
@@ -455,6 +516,7 @@ async def input_drag(
     from_x: int, from_y: int, to_x: int, to_y: int,
     button: str = "left", steps: int = 16,
     delay_ms: int | None = None, confirm: bool = False,
+    screen: str | None = None, to_front: bool = False,
 ) -> MouseResult:
     """Press at `from_*`, move to `to_*`, release. Requires
     `confirm=True`.
@@ -482,14 +544,16 @@ async def input_drag(
         raise InvalidParams("steps must be between 1 and 64")
     _check_events_budget(steps + 3, cfg, "drag")
 
-    raw = await fleet.mcpd(target).request("input.drag", {
+    params: dict[str, object] = {
         "from_x": int(from_x), "from_y": int(from_y),
         "to_x": int(to_x), "to_y": int(to_y),
         "button": button, "steps": steps,
         "delay_ms": delay_ms if delay_ms is not None
         else cfg.default_delay_ms,
         "confirm": True,
-    })
+    }
+    await _screen_params(fleet, target, params, screen, to_front)
+    raw = await fleet.mcpd(target).request("input.drag", params)
     return MouseResult.model_validate(
         {**raw, "target": target, "op": "drag"}
     )

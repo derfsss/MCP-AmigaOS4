@@ -931,6 +931,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         *,
         target: str | None = None,
         screen_index: int = 0,
+        screen: str | None = None,
         save_path: str | None = None,
         keep_remote: bool = False,
         inline: bool = True,
@@ -938,7 +939,9 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """Capture a screen to a PNG on the Amiga and download it.
 
         Works on real X5000 / A1222 hardware as well as QEMU (unlike
-        qemu.screenshot, which is QMP-only). `screen_index` 0 = frontmost.
+        qemu.screenshot, which is QMP-only). `screen` picks a screen by
+        its public name (see wb.screens); otherwise `screen_index` by
+        depth order, 0 = frontmost.
         `save_path` keeps the PNG at a host path; otherwise a tempfile is
         used. `inline=False` omits the base64 PNG from the result.
         """
@@ -946,6 +949,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             fleet,
             fleet.resolve_target(target),
             screen_index=screen_index,
+            screen=screen,
             save_path=save_path,
             keep_remote=keep_remote,
             inline=inline,
@@ -1021,16 +1025,22 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         absolute_mode: str = "delta",
         steps: int = 1,
         delay_ms: int | None = None,
+        screen: str | None = None,
+        to_front: bool = False,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Move the pointer -- x+y absolute, or dx/dy relative. Requires
         input injection enabled on both host config and daemon. No
         confirm: motion commits nothing. Absolute targets are clamped to
-        the frontmost screen and the achieved position is returned."""
+        the frontmost screen and the achieved position is returned.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
         return await input_tool.input_mouse_move(
             fleet, fleet.resolve_target(target),
             x=x, y=y, dx=dx, dy=dy, absolute_mode=absolute_mode,
-            steps=steps, delay_ms=delay_ms,
+            steps=steps, delay_ms=delay_ms, screen=screen, to_front=to_front,
         )
 
     @mcp.tool(name="input_click", title="input.click")
@@ -1043,16 +1053,23 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         y: int | None = None,
         delay_ms: int | None = None,
         confirm: bool = False,
+        screen: str | None = None,
+        to_front: bool = False,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Click at the pointer, or at x/y if given. Requires input
         injection enabled on both host config and daemon, plus
         confirm=True -- the click lands on whatever is under the
-        pointer, so call input.state first."""
+        pointer, so call input.state first.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
         return await input_tool.input_click(
             fleet, fleet.resolve_target(target),
             button=button, count=count, x=x, y=y,
             delay_ms=delay_ms, confirm=confirm,
+            screen=screen, to_front=to_front,
         )
 
     @mcp.tool(name="input_drag", title="input.drag")
@@ -1067,16 +1084,23 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         steps: int = 16,
         delay_ms: int | None = None,
         confirm: bool = False,
+        screen: str | None = None,
+        to_front: bool = False,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Press at from_x/from_y, move to to_x/to_y, release. Requires
         input injection enabled on both host config and daemon, plus
         confirm=True. Can move, resize or drag-to-trash. The daemon
-        always releases the button, even on an aborted call."""
+        always releases the button, even on an aborted call.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
         return await input_tool.input_drag(
             fleet, fleet.resolve_target(target),
             from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y,
             button=button, steps=steps, delay_ms=delay_ms, confirm=confirm,
+            screen=screen, to_front=to_front,
         )
 
     @mcp.tool(name="input_scroll", title="input.scroll")
@@ -1087,16 +1111,39 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         direction: str = "down",
         delay_ms: int | None = None,
         style: str = "native",
+        screen: str | None = None,
+        to_front: bool = False,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Mouse wheel. Requires input injection enabled on both host
         config and daemon. No confirm: scrolling commits nothing.
         `style` "native" (AOS4's IECLASS_MOUSEWHEEL, delivered to apps as
-        IDCMP_EXTENDEDMOUSE) or "newmouse" (legacy NewMouse rawkeys)."""
+        IDCMP_EXTENDEDMOUSE) or "newmouse" (legacy NewMouse rawkeys).
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
         return await input_tool.input_scroll(
             fleet, fleet.resolve_target(target),
             clicks=clicks, direction=direction, delay_ms=delay_ms,
-            style=style,
+            style=style, screen=screen, to_front=to_front,
+        )
+
+    @mcp.tool(name="input_screen_to_front", title="input.screen_to_front")
+    @archived("input.screen_to_front", archive)
+    async def input_screen_to_front(
+        *,
+        screen: str,
+        target: str | None = None,
+    ) -> input_tool.MouseResult:
+        """Bring a public screen (see wb.screens' public_name) to the
+        front, so the mouse tools act on it. Requires input injection
+        enabled on both host config and daemon (MCPd 2.6+). No confirm:
+        it commits nothing in any program. With one monitor it hides the
+        screen that was in front; with several, each monitor keeps
+        showing its own frontmost screen."""
+        return await input_tool.input_screen_to_front(
+            fleet, fleet.resolve_target(target), screen=screen,
         )
 
     # ---------- phase 5c (partial): GDB-stub debug --------------------
@@ -1844,7 +1891,11 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """input.* (keyboard / mouse injection) dispatcher. `method` is
         one of:
 
-          state, type, key, mouse_move, click, drag, scroll
+          state, type, key, mouse_move, click, drag, scroll,
+          screen_to_front
+
+        Mouse methods take screen (a public screen name) and to_front;
+        see input_click.
 
         DISABLED BY DEFAULT behind two gates: the target's host config
         ([targets.<name>.input] enabled = true) and the daemon itself
@@ -1860,6 +1911,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             "click":      input_tool.input_click,
             "drag":       input_tool.input_drag,
             "scroll":     input_tool.input_scroll,
+            "screen_to_front": input_tool.input_screen_to_front,
         }, method, params or {})
 
     @mcp.tool(name="debug", title="debug.dispatch")

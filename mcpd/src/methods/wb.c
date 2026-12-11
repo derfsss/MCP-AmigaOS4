@@ -12,6 +12,7 @@
 
 #include "../rpc.h"
 #include "methods.h"
+#include "pubscr.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -82,6 +83,8 @@ int wb_screens(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     cJSON *arr = cJSON_CreateArray();
     char buf[160];
+    pubscr_list pubs;
+    pubscr_snapshot(ii, &pubs);
 
     ULONG lock = ii->LockIBase(0);
     /* In AOS4 the IntuitionBase pointer is the library base. The
@@ -92,6 +95,20 @@ int wb_screens(cJSON *params, cJSON **out_result, cJSON **out_err) {
     for (struct Screen *s = ib->FirstScreen; s != NULL; s = s->NextScreen) {
         cJSON *o = cJSON_CreateObject();
         cJSON_AddNumberToObject(o, "index", (double)idx);
+        /* The stable handle: the public name (null for a private
+         * screen). wb.screenshot and input.* take it as `screen`. */
+        const char *pn = pubscr_name(&pubs, s);
+        if (pn)
+            cJSON_AddStringToObject(o, "public_name",
+                sanitize_str(pn, buf, sizeof(buf)));
+        else
+            cJSON_AddNullToObject(o, "public_name");
+        cJSON_AddBoolToObject(o, "frontmost", idx == 0);
+        cJSON_AddBoolToObject(o, "active", s == ib->ActiveScreen);
+        /* Each screen keeps its own pointer position; injected mouse
+         * events move the frontmost screen's. */
+        cJSON_AddNumberToObject(o, "mouse_x", (double)s->MouseX);
+        cJSON_AddNumberToObject(o, "mouse_y", (double)s->MouseY);
         cJSON_AddStringToObject(o, "title",
             sanitize_str((const char *)s->Title, buf, sizeof(buf)));
         cJSON_AddStringToObject(o, "default_title",
@@ -163,6 +180,8 @@ int wb_frontmost(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     cJSON *r = cJSON_CreateObject();
     char buf[160];
+    pubscr_list pubs;
+    pubscr_snapshot(ii, &pubs);
 
     ULONG lock = ii->LockIBase(0);
     struct IntuitionBase *ib = (struct IntuitionBase *)ibase;
@@ -174,6 +193,12 @@ int wb_frontmost(cJSON *params, cJSON **out_result, cJSON **out_err) {
         cJSON *fs = cJSON_AddObjectToObject(r, "frontmost_screen");
         cJSON_AddStringToObject(fs, "title",
             sanitize_str((const char *)s->Title, buf, sizeof(buf)));
+        const char *pn = pubscr_name(&pubs, s);
+        if (pn)
+            cJSON_AddStringToObject(fs, "public_name",
+                sanitize_str(pn, buf, sizeof(buf)));
+        else
+            cJSON_AddNullToObject(fs, "public_name");
         cJSON_AddNumberToObject(fs, "width", (double)s->Width);
         cJSON_AddNumberToObject(fs, "height", (double)s->Height);
     } else {
@@ -184,6 +209,12 @@ int wb_frontmost(cJSON *params, cJSON **out_result, cJSON **out_err) {
         cJSON *as = cJSON_AddObjectToObject(r, "active_screen");
         cJSON_AddStringToObject(as, "title",
             sanitize_str((const char *)active->Title, buf, sizeof(buf)));
+        const char *pn = pubscr_name(&pubs, active);
+        if (pn)
+            cJSON_AddStringToObject(as, "public_name",
+                sanitize_str(pn, buf, sizeof(buf)));
+        else
+            cJSON_AddNullToObject(as, "public_name");
     } else {
         cJSON_AddNullToObject(r, "active_screen");
     }
@@ -218,17 +249,26 @@ int wb_windows(cJSON *params, cJSON **out_result, cJSON **out_err) {
     cJSON *arr = cJSON_CreateArray();
     char buf[160];
     char screen_buf[160];
+    char pub_buf[160];
+    pubscr_list pubs;
+    pubscr_snapshot(ii, &pubs);
 
     ULONG lock = ii->LockIBase(0);
     struct IntuitionBase *ib = (struct IntuitionBase *)ibase;
     int s_idx = 0;
     for (struct Screen *s = ib->FirstScreen; s != NULL; s = s->NextScreen) {
         sanitize_str((const char *)s->Title, screen_buf, sizeof(screen_buf));
+        const char *pn = pubscr_name(&pubs, s);
+        if (pn) sanitize_str(pn, pub_buf, sizeof(pub_buf));
         for (struct Window *w = s->FirstWindow; w != NULL; w = w->NextWindow) {
             cJSON *o = cJSON_CreateObject();
             cJSON_AddStringToObject(o, "title",
                 sanitize_str((const char *)w->Title, buf, sizeof(buf)));
             cJSON_AddStringToObject(o, "screen", screen_buf);
+            if (pn)
+                cJSON_AddStringToObject(o, "screen_public_name", pub_buf);
+            else
+                cJSON_AddNullToObject(o, "screen_public_name");
             cJSON_AddNumberToObject(o, "screen_index", (double)s_idx);
             cJSON_AddNumberToObject(o, "left",   (double)w->LeftEdge);
             cJSON_AddNumberToObject(o, "top",    (double)w->TopEdge);

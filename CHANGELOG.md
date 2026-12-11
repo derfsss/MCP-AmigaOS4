@@ -1,5 +1,29 @@
 # Change log
 
+## 2.6 — Several screens (not released)
+
+### Added
+
+- **Screens by name.** `wb.screens` gives each screen its public
+  name, whether it is in front or active, and its own pointer
+  position; `wb.windows`, `wb.frontmost` and `input.state` give public
+  names too, and `input.state` the default public screen. A title can
+  change at any time and an index is only the depth order; the public
+  name is the handle to use.
+- **`wb.screenshot` by name.** `screen` captures a public screen
+  wherever it is in the depth order, held open while it is captured.
+- **Mouse input on a chosen screen.** Mouse events act on the
+  frontmost screen. `input.mouse_move`, `input.click`, `input.drag`
+  and `input.scroll` take `screen` and `to_front`: the call is refused
+  if the named screen is not in front, or brings it there first with
+  `to_front`. The new `input.screen_to_front` brings a screen forward
+  on its own. Each result names the screen used. With several
+  monitors, each showing its own screen, this is how input reaches
+  the other monitor.
+- The host tools refuse `screen` when the target's MCPd predates
+  2.6, because an older daemon ignores the parameter and would act on
+  the frontmost screen.
+
 ## 2.5 — Notifications that return
 
 ### Fixed

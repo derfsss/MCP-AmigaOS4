@@ -144,3 +144,35 @@ async def test_screenshot_in_fanout_allowlist() -> None:
     from amiga_fleet_mcp.tools.fleet import fanout_methods
 
     assert "wb.screenshot" in fanout_methods()
+
+
+@pytest.mark.asyncio
+async def test_screenshot_by_public_name(
+    fleet_with_fake: Any, stub_download: None
+) -> None:
+    fleet, fake = fleet_with_fake
+    fake.responses["proto.capabilities"] = {
+        "method_names": ["wb.screenshot", "input.screen_to_front"]}
+    fake.responses["wb.screenshot"] = _shot_response(
+        screen_index=1, screen="Workbench 2")
+
+    res = await wb_tool.wb_screenshot(
+        fleet, "qemu-pegasos2", screen="Workbench 2", inline=False)
+
+    assert ("wb.screenshot",
+            {"path": "T:mcpd-shot.png", "screen": "Workbench 2"}) in fake.calls
+    assert res.screen == "Workbench 2" and res.screen_index == 1
+
+
+@pytest.mark.asyncio
+async def test_screenshot_by_name_refused_by_old_daemon(
+    fleet_with_fake: Any, stub_download: None
+) -> None:
+    from amiga_fleet_mcp.errors import NotCapable
+
+    fleet, fake = fleet_with_fake
+    fake.responses["proto.capabilities"] = {"method_names": ["wb.screenshot"]}
+    with pytest.raises(NotCapable):
+        await wb_tool.wb_screenshot(
+            fleet, "qemu-pegasos2", screen="Workbench 2")
+    assert all(m != "wb.screenshot" for m, _ in fake.calls)

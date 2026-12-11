@@ -58,6 +58,7 @@
 
 #include "../rpc.h"
 #include "methods.h"
+#include "pubscr.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -821,6 +822,153 @@ static int _pointer_pos(int *x, int *y, int *w, int *h, cJSON **out_err) {
 }
 
 
+/* ---- screen selection ---------------------------------------------- *
+ *
+ * Intuition keeps a pointer position per screen, and injected mouse
+ * events move the frontmost screen's: _pointer_pos reads it and the
+ * absolute targets are clamped to that screen. On a machine with
+ * several screens open, or several monitors each showing its own,
+ * a caller names the screen it means with params.screen, a public
+ * screen name as wb.publicscreens lists it.
+ *
+ *   to_front false (default): the named screen must already be the
+ *       frontmost one, or the call is refused with an error that names
+ *       the frontmost screen. Nothing is changed.
+ *   to_front true: ScreenToFront() it first, then wait (about 1 s at
+ *       most) until IntuitionBase reports it in front.
+ *
+ * The screen is held with LockPubScreen meanwhile, so it cannot close
+ * under the check (intuition.doc LockPubScreen). Another program can
+ * still bring a screen forward between this check and the events, so
+ * the result's "screen" field is read again after the events.
+ */
+
+/* Is `s` the frontmost screen? Read under LockIBase, nothing else
+ * called under it. */
+static int _is_front(struct IntuitionIFace *ii, struct IntuitionBase *ib,
+                     const struct Screen *s) {
+    ULONG lock = ii->LockIBase(0);
+    int front = (ib->FirstScreen == s);
+    ii->UnlockIBase(lock);
+    return front;
+}
+
+/* The frontmost screen's public name, or its title if it is not
+ * public, into buf. Returns 0 if no screen is open. */
+static int _front_name(struct IntuitionIFace *ii, struct IntuitionBase *ib,
+                       char *buf, size_t cap) {
+    pubscr_list pubs;
+    pubscr_snapshot(ii, &pubs);
+    int ok = 0;
+    ULONG lock = ii->LockIBase(0);
+    struct Screen *s = ib->FirstScreen;
+    if (s) {
+        const char *pn = pubscr_name(&pubs, s);
+        sanitize_str(pn ? pn : (const char *)s->Title, buf, cap);
+        ok = 1;
+    }
+    ii->UnlockIBase(lock);
+    if (!ok && cap) buf[0] = '\0';
+    return ok;
+}
+
+/* Apply params.screen / params.to_front (force_front makes to_front
+ * true). Returns 0 when there is no screen param or the named screen is
+ * in front, -1 with *out_err set otherwise. *was_front (may be NULL)
+ * says whether it already was. */
+static int _screen_select(cJSON *params, int force_front, int *was_front,
+                          cJSON **out_err) {
+    if (was_front) *was_front = 1;
+    cJSON *js = cJSON_IsObject(params)
+        ? cJSON_GetObjectItemCaseSensitive(params, "screen") : NULL;
+    if (js == NULL || cJSON_IsNull(js)) {
+        if (force_front) {
+            *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+                "screen (a public screen name) is required", NULL);
+            return -1;
+        }
+        return 0;
+    }
+    if (!cJSON_IsString(js) || !js->valuestring || !js->valuestring[0]) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "screen must be a public screen name (see wb.publicscreens)",
+            NULL);
+        return -1;
+    }
+    int to_front = force_front ||
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "to_front"));
+
+    struct Library *ibase = NULL;
+    struct IntuitionIFace *ii = _obtain_intuition(&ibase, out_err);
+    if (!ii) return -1;
+    struct IntuitionBase *ib = (struct IntuitionBase *)ibase;
+
+    struct Screen *want = ii->LockPubScreen((CONST_STRPTR)js->valuestring);
+    if (!want) {
+        _release_intuition(ii, ibase);
+        cJSON *data = cJSON_CreateObject();
+        if (data) cJSON_AddStringToObject(data, "screen", js->valuestring);
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "no public screen by that name (see wb.publicscreens)", data);
+        return -1;
+    }
+
+    int front = _is_front(ii, ib, want);
+    if (was_front) *was_front = front;
+    if (!front && to_front) {
+        ii->ScreenToFront(want);
+        /* Screen depth changes may be carried out by Intuition's input
+         * handler after the call returns: wait for it, 50 ticks at most. */
+        for (int t = 0; t < 50 && !front; t++) {
+            IDOS->Delay(1);
+            front = _is_front(ii, ib, want);
+        }
+    }
+
+    int rc = 0;
+    if (!front) {
+        char fname[160];
+        _front_name(ii, ib, fname, sizeof(fname));
+        cJSON *data = cJSON_CreateObject();
+        if (data) {
+            cJSON_AddStringToObject(data, "screen", js->valuestring);
+            cJSON_AddStringToObject(data, "frontmost", fname);
+        }
+        *out_err = to_front
+            ? rpc_make_error(MCPD_ERR_BUSY,
+                  "the screen did not come to the front within 1 s", data)
+            : rpc_make_error(MCPD_ERR_TARGET,
+                  "that screen is not the frontmost one: mouse input goes "
+                  "to the frontmost screen. Pass to_front:true, or call "
+                  "input.screen_to_front first", data);
+        rc = -1;
+    }
+
+    ii->UnlockPubScreen(NULL, want);
+    _release_intuition(ii, ibase);
+    return rc;
+}
+
+/* Add "screen": the frontmost screen's public name (or title), the one
+ * the events just went to. */
+static void _add_screen(cJSON *r) {
+    cJSON *pe = NULL;
+    struct Library *ibase = NULL;
+    struct IntuitionIFace *ii = _obtain_intuition(&ibase, &pe);
+    if (!ii) {
+        if (pe) cJSON_Delete(pe);
+        cJSON_AddNullToObject(r, "screen");
+        return;
+    }
+    char buf[160];
+    if (_front_name(ii, (struct IntuitionBase *)ibase, buf, sizeof(buf)))
+        cJSON_AddStringToObject(r, "screen", buf);
+    else
+        cJSON_AddNullToObject(r, "screen");
+    _release_intuition(ii, ibase);
+}
+
+
 /* ---- input.state -------------------------------------------------- *
  *
  * Read-only. Gated like the rest so that a disabled daemon gives one
@@ -848,12 +996,37 @@ int input_state(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     cJSON *r = cJSON_CreateObject();
     char buf[160];
+    pubscr_list pubs;
+    pubscr_snapshot(ii, &pubs);
+
+    /* The default public screen: where a program that asks for the
+     * default (or, in SHANGHAI mode, for Workbench) opens. Read before
+     * LockIBase; intuition.doc GetDefaultPubScreen. */
+    {
+        char dn[PUBSCR_NAME];
+        dn[0] = '\0';
+        ii->GetDefaultPubScreen((STRPTR)dn);
+        dn[sizeof(dn) - 1] = '\0';
+        cJSON_AddStringToObject(r, "default_public_screen",
+            sanitize_str(dn[0] ? dn : "Workbench", buf, sizeof(buf)));
+    }
 
     ULONG lock = ii->LockIBase(0);
     struct IntuitionBase *ib = (struct IntuitionBase *)ibase;
     struct Screen *front = ib->FirstScreen;
     struct Screen *active = ib->ActiveScreen;
     struct Window *aw = ib->ActiveWindow;
+
+    {
+        const char *fp = pubscr_name(&pubs, front);
+        const char *ap = pubscr_name(&pubs, active);
+        if (fp) cJSON_AddStringToObject(r, "frontmost_public_name",
+                    sanitize_str(fp, buf, sizeof(buf)));
+        else    cJSON_AddNullToObject(r, "frontmost_public_name");
+        if (ap) cJSON_AddStringToObject(r, "active_public_name",
+                    sanitize_str(ap, buf, sizeof(buf)));
+        else    cJSON_AddNullToObject(r, "active_public_name");
+    }
 
     if (front) {
         /* Pointer position is per-screen and lives on the frontmost
@@ -898,6 +1071,32 @@ int input_state(cJSON *params, cJSON **out_result, cJSON **out_err) {
      * client can read one shape regardless of how it got the object. */
     cJSON_AddBoolToObject(r, "enabled", 1);
 
+    *out_result = r;
+    return 0;
+}
+
+
+/* ---- input.screen_to_front ----------------------------------------- *
+ *
+ * params: screen (a public screen name, REQUIRED)
+ *
+ * Brings the named screen to the front, so that the mouse methods act
+ * on it (see "screen selection" above). On a machine with one monitor
+ * this hides the screen that was in front; with several monitors each
+ * shows its own frontmost screen, and this picks the one the pointer
+ * is on. Behind the input gate because it changes what the user sees;
+ * no confirm, because it commits nothing in any program.
+ */
+int input_screen_to_front(cJSON *params, cJSON **out_result, cJSON **out_err) {
+    INPUT_GATE();
+
+    int was_front = 1;
+    if (_screen_select(params, 1, &was_front, out_err) != 0) return 0;
+
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "op", "screen_to_front");
+    cJSON_AddBoolToObject(r, "was_front", was_front);
+    _add_screen(r);
     *out_result = r;
     return 0;
 }
@@ -1296,6 +1495,7 @@ int input_mouse_move(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     int delay;
     if (_get_delay(params, INPUT_DEF_MOVE_MS, &delay, out_err) != 0) return 0;
+    if (_screen_select(params, 0, NULL, out_err) != 0) return 0;
 
     int dx = 0, dy = 0;
     int target_x = 0, target_y = 0;
@@ -1379,6 +1579,7 @@ int input_mouse_move(cJSON *params, cJSON **out_result, cJSON **out_err) {
         }
     }
 
+    _add_screen(r);
     _add_common(r, &c);
     *out_result = r;
     return 0;
@@ -1432,6 +1633,7 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     int delay;
     if (_get_delay(params, INPUT_DEF_BUTTON_MS, &delay, out_err) != 0) return 0;
+    if (_screen_select(params, 0, NULL, out_err) != 0) return 0;
 
     /* Optional pre-move. Done as a relative delta for the same reason
      * input.mouse_move defaults to delta mode. */
@@ -1518,6 +1720,7 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
         }
     }
 
+    _add_screen(r);
     _add_common(r, &c);
     *out_result = r;
     return 0;
@@ -1569,6 +1772,7 @@ int input_drag(cJSON *params, cJSON **out_result, cJSON **out_err) {
     int delay;
     if (_get_delay(params, INPUT_DEF_MOVE_MS, &delay, out_err) != 0) return 0;
 
+    if (_screen_select(params, 0, NULL, out_err) != 0) return 0;
     int cx, cy, w, h;
     if (_pointer_pos(&cx, &cy, &w, &h, out_err) != 0) return 0;
 
@@ -1651,6 +1855,7 @@ drag_done:
                 if (pe) cJSON_Delete(pe);
             }
         }
+        _add_screen(r);
         _add_common(r, &c);
         *out_result = r;
     }
@@ -1696,6 +1901,7 @@ int input_scroll(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     int delay;
     if (_get_delay(params, INPUT_DEF_MOVE_MS, &delay, out_err) != 0) return 0;
+    if (_screen_select(params, 0, NULL, out_err) != 0) return 0;
 
     /* style "native" (default): IECLASS_MOUSEWHEEL (V51), the wheel
      * event AOS4 itself defines; Intuition hands it to applications as
@@ -1746,6 +1952,7 @@ int input_scroll(cJSON *params, cJSON **out_result, cJSON **out_err) {
     cJSON_AddNumberToObject(r, "clicks", (double)clicks);
 
     _inject_close(&c);
+    _add_screen(r);
     _add_common(r, &c);
     *out_result = r;
     return 0;

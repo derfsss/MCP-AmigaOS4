@@ -99,6 +99,7 @@ MCPD_HANDLER(input_mouse_move);
 MCPD_HANDLER(input_click);
 MCPD_HANDLER(input_drag);
 MCPD_HANDLER(input_scroll);
+MCPD_HANDLER(input_screen_to_front);
 
 MCPD_HANDLER(debug_task_snapshot);
 MCPD_HANDLER(debug_symbol);
