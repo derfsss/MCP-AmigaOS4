@@ -95,6 +95,11 @@ class MouseResult(InputResult):
     screen: str | None = None
     #: input.screen_to_front: whether it was already in front.
     was_front: bool | None = None
+    #: input.button: "down" / "up", whether the event went out, and
+    #: whether the daemon had the button recorded as held before.
+    state: str | None = None
+    sent: bool | None = None
+    was_down: bool | None = None
 
 
 class InputState(BaseModel):
@@ -116,6 +121,9 @@ class InputState(BaseModel):
     active_window_height: int | None = None
     screen_width: int | None = None
     screen_height: int | None = None
+    #: Buttons left pressed by input.button (not the physical mouse).
+    #: Empty on daemons without input.button.
+    buttons_down: list[str] = Field(default_factory=list)
 
 
 # ---- helpers -------------------------------------------------------
@@ -261,6 +269,72 @@ async def _screen_params(
     params["screen"] = screen
     if to_front:
         params["to_front"] = True
+
+
+#: Modifier names the daemon accepts in `qualifiers` (input.click,
+#: input.drag, input.button) -- the modifiers of input.key.
+QUALIFIER_NAMES = frozenset({
+    "shift", "lshift", "rshift", "ctrl", "control", "alt", "lalt", "ralt",
+    "amiga", "lamiga", "ramiga", "lcommand", "rcommand", "capslock",
+})
+
+#: The method that came with `qualifiers`; its presence in
+#: proto.capabilities says the daemon honours them.
+QUALIFIERS_METHOD = "input.button"
+
+
+def _check_qualifiers(qualifiers: list[str] | None) -> list[str] | None:
+    """Validate `qualifiers`. None or empty gives None: the field is not
+    sent, so a daemon sees exactly the request it saw before."""
+    if not qualifiers:
+        return None
+    if not isinstance(qualifiers, list) or \
+            not all(isinstance(q, str) for q in qualifiers):
+        raise InvalidParams("qualifiers must be a list of modifier names, "
+                            'e.g. ["ctrl"] or ["lshift"]')
+    if len(qualifiers) > 8:
+        raise InvalidParams("at most 8 qualifiers")
+    out = [q.lower() for q in qualifiers]
+    bad = [q for q in out if q not in QUALIFIER_NAMES]
+    if bad:
+        raise InvalidParams(
+            f"unknown qualifier(s) {bad}; expected modifier names such as "
+            "shift, lshift, ctrl, alt, amiga, lamiga, ramiga")
+    q = set(out)
+    if q & {"ctrl", "control"} and q & {"amiga", "lamiga", "lcommand"} \
+            and q & {"ramiga", "rcommand"}:
+        raise InvalidParams("ctrl+lamiga+ramiga reboots the machine; "
+                            "not allowed as qualifiers")
+    return out
+
+
+async def _qualifier_params(
+    fleet: Fleet, target: str, params: dict[str, object],
+    qualifiers: list[str] | None,
+) -> int:
+    """Add `qualifiers` to a mouse call; returns how many there are.
+
+    A daemon without qualifier support ignores the field and would click
+    without the keys, so it is refused here instead (asked once per call
+    that names qualifiers; a failed capabilities call counts as "not
+    supported")."""
+    quals = _check_qualifiers(qualifiers)
+    if not quals:
+        return 0
+    try:
+        caps = await fleet.mcpd(target).request(
+            "proto.capabilities", timeout_s=10.0)
+    except Exception:  # any failure means "unknown"
+        caps = None
+    names = caps.get("method_names", []) if isinstance(caps, dict) else []
+    if QUALIFIERS_METHOD not in names:
+        raise NotCapable(
+            "this target's MCPd predates qualifiers on mouse input; "
+            "update MCPd on the target, or leave out `qualifiers`",
+            data={"target": target},
+        )
+    params["qualifiers"] = quals
+    return len(quals)
 
 
 async def input_screen_to_front(
@@ -478,11 +552,15 @@ async def input_click(
     x: int | None = None, y: int | None = None,
     delay_ms: int | None = None, confirm: bool = False,
     screen: str | None = None, to_front: bool = False,
+    qualifiers: list[str] | None = None,
 ) -> MouseResult:
     """Click at the pointer, or at `x`/`y` if given. Requires
     `confirm=True` — the click lands on whatever is under the pointer,
     which you cannot know for certain without calling `input.state`
-    first."""
+    first.
+
+    `qualifiers` (e.g. `["ctrl"]`, `["lshift"]`): modifier keys held
+    during the click, for Ctrl+click and Shift+click."""
     _require_confirm(confirm, "click")
     cfg = _resolve_input(fleet, target)
     _check_delay(delay_ms)
@@ -492,6 +570,7 @@ async def input_click(
         raise InvalidParams("count must be between 1 and 8")
     if (x is None) != (y is None):
         raise InvalidParams("x and y must be given together")
+    _check_qualifiers(qualifiers)
 
     params: dict[str, object] = {
         "button": button,
@@ -504,6 +583,7 @@ async def input_click(
         params["x"] = int(x)
         params["y"] = int(y)  # type: ignore[arg-type]
     await _screen_params(fleet, target, params, screen, to_front)
+    await _qualifier_params(fleet, target, params, qualifiers)
 
     raw = await fleet.mcpd(target).request("input.click", params)
     return MouseResult.model_validate(
@@ -517,6 +597,7 @@ async def input_drag(
     button: str = "left", steps: int = 16,
     delay_ms: int | None = None, confirm: bool = False,
     screen: str | None = None, to_front: bool = False,
+    qualifiers: list[str] | None = None,
 ) -> MouseResult:
     """Press at `from_*`, move to `to_*`, release. Requires
     `confirm=True`.
@@ -528,6 +609,8 @@ async def input_drag(
 
     Can be disabled per target with `[targets.<n>.input] allow_drag =
     false` while leaving the rest of the surface available.
+
+    `qualifiers`: modifier keys held during the drag, as in input_click.
     """
     _require_confirm(confirm, "drag")
     cfg = _resolve_input(fleet, target)
@@ -542,7 +625,8 @@ async def input_drag(
         raise InvalidParams('button must be "left", "right" or "middle"')
     if not 1 <= steps <= 64:
         raise InvalidParams("steps must be between 1 and 64")
-    _check_events_budget(steps + 3, cfg, "drag")
+    nq = len(_check_qualifiers(qualifiers) or [])
+    _check_events_budget(steps + 3 + 2 * nq, cfg, "drag")
 
     params: dict[str, object] = {
         "from_x": int(from_x), "from_y": int(from_y),
@@ -553,7 +637,67 @@ async def input_drag(
         "confirm": True,
     }
     await _screen_params(fleet, target, params, screen, to_front)
+    await _qualifier_params(fleet, target, params, qualifiers)
     raw = await fleet.mcpd(target).request("input.drag", params)
     return MouseResult.model_validate(
         {**raw, "target": target, "op": "drag"}
+    )
+
+
+async def input_button(
+    fleet: Fleet, target: str, *,
+    button: str = "left", state: str,
+    x: int | None = None, y: int | None = None,
+    qualifiers: list[str] | None = None,
+    delay_ms: int | None = None, confirm: bool = False,
+    screen: str | None = None, to_front: bool = False,
+) -> MouseResult:
+    """Press (`state="down"`) or release (`state="up"`) one mouse button
+    and leave it so. Requires `confirm=True`.
+
+    For what click/drag cannot do in one call: hold the right button
+    while a menu is open, move with input_mouse_move (moves carry the
+    held button), release over an item. A "down" stays down after the
+    call: send the matching "up" yourself; input_state lists
+    `buttons_down` until then, and input_click/input_drag refuse a
+    button held this way. If the real mouse button was used meanwhile,
+    send "up" to clear the daemon's record. An "up" without x/y ignores
+    `screen`, so it always releases. `state="down"` is refused where
+    `allow_drag = false` (it makes a drag in steps); "up" is always
+    allowed, so a button can be let go.
+    """
+    _require_confirm(confirm, "button")
+    cfg = _resolve_input(fleet, target)
+    _check_delay(delay_ms)
+    if button not in ("left", "right", "middle"):
+        raise InvalidParams('button must be "left", "right" or "middle"')
+    if state not in ("down", "up"):
+        raise InvalidParams('state must be "down" or "up"')
+    if state == "down" and not cfg.allow_drag:
+        raise NotCapable(
+            "input.button down is disabled for this target, as input.drag "
+            "is ([targets.<name>.input] allow_drag = false)",
+            data={"target": target},
+        )
+    if (x is None) != (y is None):
+        raise InvalidParams("x and y must be given together")
+
+    params: dict[str, object] = {
+        "button": button, "state": state,
+        "delay_ms": delay_ms if delay_ms is not None
+        else cfg.default_delay_ms,
+        "confirm": True,
+    }
+    if x is not None:
+        params["x"] = int(x)
+        params["y"] = int(y)  # type: ignore[arg-type]
+    await _screen_params(fleet, target, params, screen, to_front)
+    # input.button exists only on daemons that also honour qualifiers,
+    # so no capabilities round trip is needed here.
+    quals = _check_qualifiers(qualifiers)
+    if quals:
+        params["qualifiers"] = quals
+    raw = await fleet.mcpd(target).request("input.button", params)
+    return MouseResult.model_validate(
+        {**raw, "target": target, "op": "button"}
     )
