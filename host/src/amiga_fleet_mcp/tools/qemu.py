@@ -97,10 +97,10 @@ async def qemu_start(fleet: Fleet, target: str) -> QemuStartResult:
             "target.qemu_config is required for qemu.start",
             data={"target": target},
         )
-    qemu_binary = fleet.config.paths.qemu_binary
+    qemu_binary = cfg.qemu_binary or fleet.config.paths.qemu_binary
     if qemu_binary is None:
         raise InvalidParams(
-            "paths.qemu_binary not set in config — "
+            "neither the target's qemu_binary nor paths.qemu_binary is set — "
             "see USAGE.md#helper-paths-paths or run "
             "`amiga-fleet-mcp --init`"
         )

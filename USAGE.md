@@ -63,6 +63,9 @@ line from: a [Kyvos](https://ko-fi.com/s/6476fdadd2) machine's
 [`host/qemu-config.example.json`](host/qemu-config.example.json). See
 [QEMU_CONFIG.md](QEMU_CONFIG.md) for the format.
 
+A target can set its own `qemu_binary` to start a different QEMU build
+(for example one with extra devices); otherwise `paths.qemu_binary` is used.
+
 Each QEMU target needs its own host-side ports. The daemon inside a
 guest always binds 4322 (TCP) and 4323 (UDP discovery); the host side
 of those forwards is what must differ, or the second guest's QEMU
@@ -151,6 +154,7 @@ already-running target via `fs.*` / `exec.*` / `sys.*` / `wb.*` /
 |---|---|---|
 | `amiga_qemu_tests` | `tests.*` orchestration (`tests.list_suites`, `tests.run_suite`, `tests.run_standard_dos_tests`, `tests.parse_output`).             | An absolute path to a checkout of `derfsss/AmigaQemuTests`. |
 | `qemu_binary`      | `qemu.start` only.                                                                                                                  | An absolute path to `qemu-system-ppc` (`qemu-system-ppc.exe` on Windows). |
+| `qemu_img`         | The restore-point tools, when `qemu-img` is not beside `qemu_binary`.                                                              | An absolute path to `qemu-img` (`qemu-img.exe` on Windows). |
 
 The `qemu.*` lifecycle tools and the QMP transport need no path entry.
 They use [`derfsss/qemu-runner`](https://github.com/derfsss/qemu-runner),
@@ -198,7 +202,7 @@ breakdown.
 | `sys.*` | System introspection: version, uptime, memory, volumes, assigns, tasks, libraries, devices, ports, last alert (decoded), hardware (CPU + AttnFlags + resource probes), I²C bus enumeration, performance counters, ELF symbol query, application registry, alert decoder, kernel debug ring, software cold reboot. On Freescale QorIQ boards, also CCSR register reads, TLB1 dump, physical-address reads, and the X5000 Cyrus MCU supervisor protocol. |
 | `wb.*` | Workbench: screens, windows, public-screen registry, frontmost screen and window, plus `wb.screenshot` — capture a screen to PNG on the target and bring it back to the host. Works on real hardware as well as QEMU. |
 | `debug.*` | Per-task and whole-system debug: task snapshot, symbolicated stack trace, address-to-symbol resolution, register and memory read / write, breakpoints, single step, continue, detach. |
-| `qemu.*` | QEMU lifecycle: start, stop, reset, status, screenshot, serial-log resource, snapshots (savevm / loadvm / list / delete). |
+| `qemu.*` | QEMU lifecycle: start, stop, reset, status, screenshot, serial-log resource, snapshots (savevm / loadvm / list / delete), restore points (set / rollback / status / remove: qcow2 overlays). |
 | `fleet.*` | Multi-target operations: list targets, target status, fleet snapshot (one-call health summary), run-on-all, barrier, quorum run, relay (cross-target file copy), discover. |
 | `tests.*` | Wraps the AmigaQemuTests harness as MCP methods. |
 | `events.*` | Event channel: `events.wait` long-poll. The daemon also has server-push `events.subscribe` / `events.unsubscribe` / `events.test_emit`, reached through the transport rather than as MCP tools (see [Server-pushed events](#server-pushed-events)). |

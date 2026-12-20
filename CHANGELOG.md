@@ -35,6 +35,23 @@
   over an item, or drag in steps. `input.state` lists `buttons_down`;
   `input.click` and `input.drag` refuse a button held this way. The
   host refuses `state: "down"` where `allow_drag = false`.
+- **A QEMU build per target.** A target's own `qemu_binary` overrides
+  `paths.qemu_binary` for `qemu.start`.
+- **Restore points for QEMU machines.** `qemu.restore_point_set`
+  freezes a stopped machine's qcow2 disks behind overlays (the disk
+  moves to `restore-point/` beside it and an empty overlay takes its
+  name, so the machine's config and any other launcher are unchanged)
+  and saves its Kickstart files. `qemu.rollback` (`confirm=true`)
+  returns to that moment (0.06 s measured: it only replaces the
+  overlay, never copies the disk),
+  `qemu.restore_point_status` shows what is covered and changed, and
+  `qemu.restore_point_remove` (`confirm=true`) keeps the current state
+  and drops the point. Unlike `savevm` it works with a VirtFS share or
+  virgl attached. Covered: qcow2 disks that only machines configured
+  in the same folder use (a `work.qcow2` shared with machines in other
+  folders is skipped and listed); every target using the files must be
+  stopped. New
+  optional `[paths] qemu_img` (default: beside `qemu_binary`).
 
 ## 2.5 — Notifications that return
 

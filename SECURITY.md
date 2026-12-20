@@ -81,7 +81,9 @@ operator. In particular:
   destructive `power.*` tools (`power.on` / `power.off` /
   `power.toggle_stream` / `power.shell`), and the committing
   `input.*` tools (`input.type` / `input.key` / `input.click` /
-  `input.drag` / `input.button`) all require an explicit `confirm: true` parameter.
+  `input.drag` / `input.button`), and `qemu.rollback` /
+  `qemu.restore_point_remove` all require an explicit `confirm: true`
+  parameter.
   The daemon's `debug.write_memory` and `debug.write_register` also
   refuse a request without `confirm: true`, but the host's
   `debug_write_*` tools have no `confirm` parameter and always send

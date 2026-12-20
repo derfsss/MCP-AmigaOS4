@@ -33,6 +33,7 @@ from .tools import input as input_tool
 from .tools import installer as installer_tool
 from .tools import power as power_tool
 from .tools import qemu as qemu_tool
+from .tools import restore_points as rp_tool
 from .tools import sandbox as sandbox_tool
 from .tools import serial as serial_tool
 from .tools import snapshots as snap_tool
@@ -1671,6 +1672,49 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """Delete a named VM snapshot (HMP `delvm`)."""
         return await snap_tool.qemu_delete_snapshot(fleet, fleet.resolve_target(target), name)
 
+    # ---------- restore points (qcow2 overlays) ------------------------
+
+    @mcp.tool(name="qemu_restore_point_set", title="qemu.restore_point_set")
+    @archived("qemu.restore_point_set", archive)
+    async def qemu_restore_point_set(
+        *, target: str | None = None, replace: bool = False,
+    ) -> rp_tool.RestorePointResult:
+        """Set a restore point for a stopped QEMU machine: its qcow2 disks
+        (inside the machine folder) are frozen behind overlays and its
+        Kickstart files are saved. `qemu_rollback` returns to it.
+        `replace=true` moves an existing point to now."""
+        return await rp_tool.restore_point_set(
+            fleet, fleet.resolve_target(target), replace=replace)
+
+    @mcp.tool(name="qemu_rollback", title="qemu.rollback")
+    @archived("qemu.rollback", archive)
+    async def qemu_rollback(
+        *, target: str | None = None, confirm: bool = False,
+    ) -> rp_tool.RestorePointResult:
+        """Return a stopped QEMU machine to its restore point, discarding
+        every disk change since then. Requires confirm=true."""
+        return await rp_tool.rollback(
+            fleet, fleet.resolve_target(target), confirm=confirm)
+
+    @mcp.tool(name="qemu_restore_point_status", title="qemu.restore_point_status")
+    @archived("qemu.restore_point_status", archive)
+    async def qemu_restore_point_status(
+        *, target: str | None = None,
+    ) -> rp_tool.RestorePointStatus:
+        """Show whether a restore point is set, what it covers, what was
+        skipped, and which other targets share the files."""
+        return await rp_tool.restore_point_status(fleet, fleet.resolve_target(target))
+
+    @mcp.tool(name="qemu_restore_point_remove", title="qemu.restore_point_remove")
+    @archived("qemu.restore_point_remove", archive)
+    async def qemu_restore_point_remove(
+        *, target: str | None = None, confirm: bool = False,
+    ) -> rp_tool.RestorePointResult:
+        """Drop the restore point and keep the machine as it is now (the
+        overlay is merged into the disk). Requires confirm=true."""
+        return await rp_tool.restore_point_remove(
+            fleet, fleet.resolve_target(target), confirm=confirm)
+
     # ---------- phase 3: tests ----------------------------------------
 
     @mcp.tool(name="tests_list_suites", title="tests.list_suites")
@@ -1986,7 +2030,9 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """qemu.* dispatcher (QEMU lifecycle, snapshots). `method`:
 
           start, stop, reset, status, screenshot,
-          savevm, loadvm, list_snapshots, delete_snapshot
+          savevm, loadvm, list_snapshots, delete_snapshot,
+          restore_point_set, rollback, restore_point_status,
+          restore_point_remove
         """
         return await _ns({
             "start":           qemu_tool.qemu_start,
@@ -1998,6 +2044,10 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             "loadvm":          snap_tool.qemu_loadvm,
             "list_snapshots":  snap_tool.qemu_list_snapshots,
             "delete_snapshot": snap_tool.qemu_delete_snapshot,
+            "restore_point_set":    rp_tool.restore_point_set,
+            "rollback":             rp_tool.rollback,
+            "restore_point_status": rp_tool.restore_point_status,
+            "restore_point_remove": rp_tool.restore_point_remove,
         }, method, params or {})
 
     @mcp.tool(name="fleet", title="fleet.dispatch")
