@@ -1,28 +1,13 @@
 # Change log
 
-## 2.6 — Several screens (not released)
+## 2.7 — Modifier keys, held buttons, restore points (not released)
+
+2.7 includes everything from 2.6, which was never released on its
+own. A 2.6 daemon has the screen methods but none of the input
+changes below.
 
 ### Added
 
-- **Screens by name.** `wb.screens` gives each screen its public
-  name, whether it is in front or active, and its own pointer
-  position; `wb.windows`, `wb.frontmost` and `input.state` give public
-  names too, and `input.state` the default public screen. A title can
-  change at any time and an index is only the depth order; the public
-  name is the handle to use.
-- **`wb.screenshot` by name.** `screen` captures a public screen
-  wherever it is in the depth order, held open while it is captured.
-- **Mouse input on a chosen screen.** Mouse events act on the
-  frontmost screen. `input.mouse_move`, `input.click`, `input.drag`
-  and `input.scroll` take `screen` and `to_front`: the call is refused
-  if the named screen is not in front, or brings it there first with
-  `to_front`. The new `input.screen_to_front` brings a screen forward
-  on its own. Each result names the screen used. With several
-  monitors, each showing its own screen, this is how input reaches
-  the other monitor.
-- The host tools refuse `screen` when the target's MCPd predates
-  2.6, because an older daemon ignores the parameter and would act on
-  the frontmost screen.
 - **Modifier keys on mouse input.** `input.click` and `input.drag`
   take `qualifiers` (`["ctrl"]`, `["lshift"]`, ...): the keys are
   pressed before the button, set in the qualifier of each mouse event
@@ -52,6 +37,30 @@
   folders is skipped and listed); every target using the files must be
   stopped. New
   optional `[paths] qemu_img` (default: beside `qemu_binary`).
+
+## 2.6 — Several screens (never released on its own; ships in 2.7)
+
+### Added
+
+- **Screens by name.** `wb.screens` gives each screen its public
+  name, whether it is in front or active, and its own pointer
+  position; `wb.windows`, `wb.frontmost` and `input.state` give public
+  names too, and `input.state` the default public screen. A title can
+  change at any time and an index is only the depth order; the public
+  name is the handle to use.
+- **`wb.screenshot` by name.** `screen` captures a public screen
+  wherever it is in the depth order, held open while it is captured.
+- **Mouse input on a chosen screen.** Mouse events act on the
+  frontmost screen. `input.mouse_move`, `input.click`, `input.drag`
+  and `input.scroll` take `screen` and `to_front`: the call is refused
+  if the named screen is not in front, or brings it there first with
+  `to_front`. The new `input.screen_to_front` brings a screen forward
+  on its own. Each result names the screen used. With several
+  monitors, each showing its own screen, this is how input reaches
+  the other monitor.
+- The host tools refuse `screen` when the target's MCPd predates
+  2.6, because an older daemon ignores the parameter and would act on
+  the frontmost screen.
 
 ## 2.5 — Notifications that return
 
