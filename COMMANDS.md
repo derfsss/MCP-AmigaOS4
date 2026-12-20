@@ -260,6 +260,10 @@ prints the live list.
 | `qemu_status` | Whether a guest is alive, whoever started it, plus `owned` — true only when this process holds the QEMU handle (a `pid` is available only then). |
 | `qemu_screenshot` | PNG of the framebuffer via QMP `screendump`. |
 | `qemu_savevm` / `qemu_loadvm` / `qemu_list_snapshots` / `qemu_delete_snapshot` | Guest-state checkpoint / restore / inspect / delete (qcow2 internal snapshots, RAM included). QEMU refuses `savevm` while a VirtFS share (`SHARED:`) is mounted. `qemu_loadvm` refuses a name `info snapshots` does not list; a failed save or load leaves the VM running. |
+| `qemu_restore_point_set` | Set a restore point for a stopped machine. Each covered qcow2 disk moves to `restore-point/<name>` beside it and an empty overlay on it takes the disk's place, so configs and other launchers see no change. A disk is covered when every target using it has its config in this target's config folder. Kickstart files (`-device loader,file=` / `-initrd`) in that folder, of every target using the covered disks, are copied there too. Disks also used by machines in other folders (a shared `work.qcow2`), raw images, `fat:` folders, read-only and CD-ROM drives are skipped and listed. `replace=true` moves an existing point to now (commits the overlay into the base). Refused while any target using the files is running. |
+| `qemu_rollback` | Return a stopped machine to its restore point: each overlay is replaced by an empty one and the saved Kickstart files are copied back. Requires `confirm=true`. |
+| `qemu_restore_point_status` | Whether a point is set, its date, each disk's state (`set`, `plain`, `foreign-backing`) and overlay size, whether each Kickstart file differs from its saved copy, what was skipped, and which other targets share the files. |
+| `qemu_restore_point_remove` | Drop the restore point and keep the current state: the overlay is committed into the base, which becomes the plain disk again. Requires `confirm=true`. |
 
 The captured QEMU serial output is exposed as the read-only resource
 `amiga://{target}/qemu/serial_log`, not as a tool.
