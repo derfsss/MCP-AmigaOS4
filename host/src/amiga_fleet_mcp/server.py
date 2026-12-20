@@ -33,6 +33,7 @@ from .tools import input as input_tool
 from .tools import installer as installer_tool
 from .tools import power as power_tool
 from .tools import qemu as qemu_tool
+from .tools import restore_points as rp_tool
 from .tools import sandbox as sandbox_tool
 from .tools import serial as serial_tool
 from .tools import snapshots as snap_tool
@@ -931,6 +932,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         *,
         target: str | None = None,
         screen_index: int = 0,
+        screen: str | None = None,
         save_path: str | None = None,
         keep_remote: bool = False,
         inline: bool = True,
@@ -938,7 +940,9 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """Capture a screen to a PNG on the Amiga and download it.
 
         Works on real X5000 / A1222 hardware as well as QEMU (unlike
-        qemu.screenshot, which is QMP-only). `screen_index` 0 = frontmost.
+        qemu.screenshot, which is QMP-only). `screen` picks a screen by
+        its public name (see wb.screens); otherwise `screen_index` by
+        depth order, 0 = frontmost.
         `save_path` keeps the PNG at a host path; otherwise a tempfile is
         used. `inline=False` omits the base64 PNG from the result.
         """
@@ -946,6 +950,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             fleet,
             fleet.resolve_target(target),
             screen_index=screen_index,
+            screen=screen,
             save_path=save_path,
             keep_remote=keep_remote,
             inline=inline,
@@ -1021,16 +1026,22 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         absolute_mode: str = "delta",
         steps: int = 1,
         delay_ms: int | None = None,
+        screen: str | None = None,
+        to_front: bool = False,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Move the pointer -- x+y absolute, or dx/dy relative. Requires
         input injection enabled on both host config and daemon. No
         confirm: motion commits nothing. Absolute targets are clamped to
-        the frontmost screen and the achieved position is returned."""
+        the frontmost screen and the achieved position is returned.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
         return await input_tool.input_mouse_move(
             fleet, fleet.resolve_target(target),
             x=x, y=y, dx=dx, dy=dy, absolute_mode=absolute_mode,
-            steps=steps, delay_ms=delay_ms,
+            steps=steps, delay_ms=delay_ms, screen=screen, to_front=to_front,
         )
 
     @mcp.tool(name="input_click", title="input.click")
@@ -1043,16 +1054,26 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         y: int | None = None,
         delay_ms: int | None = None,
         confirm: bool = False,
+        screen: str | None = None,
+        to_front: bool = False,
+        qualifiers: list[str] | None = None,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Click at the pointer, or at x/y if given. Requires input
         injection enabled on both host config and daemon, plus
         confirm=True -- the click lands on whatever is under the
-        pointer, so call input.state first."""
+        pointer, so call input.state first.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used.
+        `qualifiers`: modifier keys held during the click, e.g. ["ctrl"]
+        or ["lshift"] (Ctrl+click, Shift+click)."""
         return await input_tool.input_click(
             fleet, fleet.resolve_target(target),
             button=button, count=count, x=x, y=y,
             delay_ms=delay_ms, confirm=confirm,
+            screen=screen, to_front=to_front, qualifiers=qualifiers,
         )
 
     @mcp.tool(name="input_drag", title="input.drag")
@@ -1067,16 +1088,57 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         steps: int = 16,
         delay_ms: int | None = None,
         confirm: bool = False,
+        screen: str | None = None,
+        to_front: bool = False,
+        qualifiers: list[str] | None = None,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Press at from_x/from_y, move to to_x/to_y, release. Requires
         input injection enabled on both host config and daemon, plus
         confirm=True. Can move, resize or drag-to-trash. The daemon
-        always releases the button, even on an aborted call."""
+        always releases the button, even on an aborted call.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used.
+        `qualifiers`: modifier keys held during the drag."""
         return await input_tool.input_drag(
             fleet, fleet.resolve_target(target),
             from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y,
             button=button, steps=steps, delay_ms=delay_ms, confirm=confirm,
+            screen=screen, to_front=to_front, qualifiers=qualifiers,
+        )
+
+    @mcp.tool(name="input_button", title="input.button")
+    @archived("input.button", archive)
+    async def input_button(
+        *,
+        state: str,
+        button: str = "left",
+        x: int | None = None,
+        y: int | None = None,
+        qualifiers: list[str] | None = None,
+        delay_ms: int | None = None,
+        confirm: bool = False,
+        screen: str | None = None,
+        to_front: bool = False,
+        target: str | None = None,
+    ) -> input_tool.MouseResult:
+        """Press (state="down") or release (state="up") one mouse button
+        and leave it so -- e.g. hold the right button over a menu, move
+        with input_mouse_move, release over an item. Requires input
+        injection on host config and daemon, plus confirm=True. A down
+        is NOT released when the call returns: send the "up";
+        input_state lists buttons_down.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
+        return await input_tool.input_button(
+            fleet, fleet.resolve_target(target),
+            button=button, state=state, x=x, y=y, qualifiers=qualifiers,
+            delay_ms=delay_ms, confirm=confirm,
+            screen=screen, to_front=to_front,
         )
 
     @mcp.tool(name="input_scroll", title="input.scroll")
@@ -1087,16 +1149,39 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         direction: str = "down",
         delay_ms: int | None = None,
         style: str = "native",
+        screen: str | None = None,
+        to_front: bool = False,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Mouse wheel. Requires input injection enabled on both host
         config and daemon. No confirm: scrolling commits nothing.
         `style` "native" (AOS4's IECLASS_MOUSEWHEEL, delivered to apps as
-        IDCMP_EXTENDEDMOUSE) or "newmouse" (legacy NewMouse rawkeys)."""
+        IDCMP_EXTENDEDMOUSE) or "newmouse" (legacy NewMouse rawkeys).
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
         return await input_tool.input_scroll(
             fleet, fleet.resolve_target(target),
             clicks=clicks, direction=direction, delay_ms=delay_ms,
-            style=style,
+            style=style, screen=screen, to_front=to_front,
+        )
+
+    @mcp.tool(name="input_screen_to_front", title="input.screen_to_front")
+    @archived("input.screen_to_front", archive)
+    async def input_screen_to_front(
+        *,
+        screen: str,
+        target: str | None = None,
+    ) -> input_tool.MouseResult:
+        """Bring a public screen (see wb.screens' public_name) to the
+        front, so the mouse tools act on it. Requires input injection
+        enabled on both host config and daemon (MCPd 2.6+). No confirm:
+        it commits nothing in any program. With one monitor it hides the
+        screen that was in front; with several, each monitor keeps
+        showing its own frontmost screen."""
+        return await input_tool.input_screen_to_front(
+            fleet, fleet.resolve_target(target), screen=screen,
         )
 
     # ---------- phase 5c (partial): GDB-stub debug --------------------
@@ -1587,6 +1672,49 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """Delete a named VM snapshot (HMP `delvm`)."""
         return await snap_tool.qemu_delete_snapshot(fleet, fleet.resolve_target(target), name)
 
+    # ---------- restore points (qcow2 overlays) ------------------------
+
+    @mcp.tool(name="qemu_restore_point_set", title="qemu.restore_point_set")
+    @archived("qemu.restore_point_set", archive)
+    async def qemu_restore_point_set(
+        *, target: str | None = None, replace: bool = False,
+    ) -> rp_tool.RestorePointResult:
+        """Set a restore point for a stopped QEMU machine: its qcow2 disks
+        (inside the machine folder) are frozen behind overlays and its
+        Kickstart files are saved. `qemu_rollback` returns to it.
+        `replace=true` moves an existing point to now."""
+        return await rp_tool.restore_point_set(
+            fleet, fleet.resolve_target(target), replace=replace)
+
+    @mcp.tool(name="qemu_rollback", title="qemu.rollback")
+    @archived("qemu.rollback", archive)
+    async def qemu_rollback(
+        *, target: str | None = None, confirm: bool = False,
+    ) -> rp_tool.RestorePointResult:
+        """Return a stopped QEMU machine to its restore point, discarding
+        every disk change since then. Requires confirm=true."""
+        return await rp_tool.rollback(
+            fleet, fleet.resolve_target(target), confirm=confirm)
+
+    @mcp.tool(name="qemu_restore_point_status", title="qemu.restore_point_status")
+    @archived("qemu.restore_point_status", archive)
+    async def qemu_restore_point_status(
+        *, target: str | None = None,
+    ) -> rp_tool.RestorePointStatus:
+        """Show whether a restore point is set, what it covers, what was
+        skipped, and which other targets share the files."""
+        return await rp_tool.restore_point_status(fleet, fleet.resolve_target(target))
+
+    @mcp.tool(name="qemu_restore_point_remove", title="qemu.restore_point_remove")
+    @archived("qemu.restore_point_remove", archive)
+    async def qemu_restore_point_remove(
+        *, target: str | None = None, confirm: bool = False,
+    ) -> rp_tool.RestorePointResult:
+        """Drop the restore point and keep the machine as it is now (the
+        overlay is merged into the disk). Requires confirm=true."""
+        return await rp_tool.restore_point_remove(
+            fleet, fleet.resolve_target(target), confirm=confirm)
+
     # ---------- phase 3: tests ----------------------------------------
 
     @mcp.tool(name="tests_list_suites", title="tests.list_suites")
@@ -1844,13 +1972,18 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """input.* (keyboard / mouse injection) dispatcher. `method` is
         one of:
 
-          state, type, key, mouse_move, click, drag, scroll
+          state, type, key, mouse_move, click, drag, button, scroll,
+          screen_to_front
+
+        Mouse methods take screen (a public screen name) and to_front;
+        see input_click. click/drag/button take qualifiers (modifier
+        keys held, e.g. ["ctrl"]).
 
         DISABLED BY DEFAULT behind two gates: the target's host config
         ([targets.<name>.input] enabled = true) and the daemon itself
         (MCPd --enable-input, or SYS:System/MCPd/ENABLE-INPUT on the
         target). The daemon gate is the real control. type/key/click/
-        drag additionally require confirm=True.
+        drag/button additionally require confirm=True.
         """
         return await _ns({
             "state":      input_tool.input_state,
@@ -1859,7 +1992,9 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             "mouse_move": input_tool.input_mouse_move,
             "click":      input_tool.input_click,
             "drag":       input_tool.input_drag,
+            "button":     input_tool.input_button,
             "scroll":     input_tool.input_scroll,
+            "screen_to_front": input_tool.input_screen_to_front,
         }, method, params or {})
 
     @mcp.tool(name="debug", title="debug.dispatch")
@@ -1895,7 +2030,9 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """qemu.* dispatcher (QEMU lifecycle, snapshots). `method`:
 
           start, stop, reset, status, screenshot,
-          savevm, loadvm, list_snapshots, delete_snapshot
+          savevm, loadvm, list_snapshots, delete_snapshot,
+          restore_point_set, rollback, restore_point_status,
+          restore_point_remove
         """
         return await _ns({
             "start":           qemu_tool.qemu_start,
@@ -1907,6 +2044,10 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             "loadvm":          snap_tool.qemu_loadvm,
             "list_snapshots":  snap_tool.qemu_list_snapshots,
             "delete_snapshot": snap_tool.qemu_delete_snapshot,
+            "restore_point_set":    rp_tool.restore_point_set,
+            "rollback":             rp_tool.rollback,
+            "restore_point_status": rp_tool.restore_point_status,
+            "restore_point_remove": rp_tool.restore_point_remove,
         }, method, params or {})
 
     @mcp.tool(name="fleet", title="fleet.dispatch")

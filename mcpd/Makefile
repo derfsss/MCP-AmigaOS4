@@ -68,6 +68,7 @@ SRCS = \
   $(METHODS_DIR)/exec.c \
   $(METHODS_DIR)/sys.c \
   $(METHODS_DIR)/wb.c \
+  $(METHODS_DIR)/pubscr.c \
   $(METHODS_DIR)/screen.c \
   $(METHODS_DIR)/input.c \
   $(METHODS_DIR)/debug.c \

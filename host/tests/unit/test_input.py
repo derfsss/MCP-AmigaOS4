@@ -90,6 +90,10 @@ async def _call_all(fleet: Fleet) -> list[Exception]:
             fleet, "x5000", from_x=0, from_y=0, to_x=10, to_y=10,
             confirm=True),
         lambda: input_tool.input_scroll(fleet, "x5000", clicks=1),
+        lambda: input_tool.input_screen_to_front(
+            fleet, "x5000", screen="Workbench"),
+        lambda: input_tool.input_button(
+            fleet, "x5000", button="right", state="down", confirm=True),
     ]
     for make in attempts:
         try:
@@ -108,7 +112,7 @@ async def test_absent_input_block_raises_not_capable() -> None:
     fleet, fake = _fleet(input_block=None)
     raised = await _call_all(fleet)
 
-    assert len(raised) == 7
+    assert len(raised) == 9
     assert all(isinstance(e, NotCapable) for e in raised)
     assert fake.calls == []
 
@@ -118,7 +122,7 @@ async def test_explicitly_disabled_raises_not_capable() -> None:
     fleet, fake = _fleet(input_block=InputConfig(enabled=False))
     raised = await _call_all(fleet)
 
-    assert len(raised) == 7
+    assert len(raised) == 9
     assert all(isinstance(e, NotCapable) for e in raised)
     assert fake.calls == []
 
@@ -481,3 +485,179 @@ def test_mouse_result_carries_achieved_position() -> None:
         "x": 640, "y": 400,
     })
     assert (r.x, r.y) == (640, 400)
+
+
+# ---- screen selection (MCPd 2.6) --------------------------------------
+
+_CAPS_26 = {"method_names": ["input.click", "input.screen_to_front"]}
+
+
+@pytest.mark.asyncio
+async def test_screen_refused_by_old_daemon() -> None:
+    """MCPd < 2.6 ignores unknown params, so `screen` would silently act
+    on the frontmost screen: the host refuses and sends no event."""
+    fleet, fake = _enabled()
+    fake.responses["proto.capabilities"] = {"method_names": ["input.click"]}
+    with pytest.raises(NotCapable):
+        await input_tool.input_click(
+            fleet, "x5000", x=1, y=1, confirm=True, screen="Workbench 2")
+    assert [m for m, _ in fake.calls] == ["proto.capabilities"]
+
+
+@pytest.mark.asyncio
+async def test_screen_and_to_front_reach_the_wire() -> None:
+    fleet, fake = _enabled()
+    fake.responses["proto.capabilities"] = _CAPS_26
+    await input_tool.input_click(
+        fleet, "x5000", x=1, y=2, confirm=True,
+        screen="Workbench 2", to_front=True)
+    method, params = fake.calls[-1]
+    assert method == "input.click"
+    assert params is not None
+    assert params["screen"] == "Workbench 2"
+    assert params["to_front"] is True
+
+
+@pytest.mark.asyncio
+async def test_no_screen_keeps_the_old_wire_shape() -> None:
+    """Without `screen` nothing new is sent and no capability probe is
+    made, so older daemons see exactly the 2.5 request."""
+    fleet, fake = _enabled()
+    for call in (
+        input_tool.input_mouse_move(fleet, "x5000", x=3, y=4),
+        input_tool.input_scroll(fleet, "x5000"),
+        input_tool.input_drag(fleet, "x5000", from_x=0, from_y=0,
+                              to_x=5, to_y=5, confirm=True),
+    ):
+        await call
+    assert all(m != "proto.capabilities" for m, _ in fake.calls)
+    for _, params in fake.calls:
+        assert params is not None
+        assert "screen" not in params and "to_front" not in params
+
+
+@pytest.mark.asyncio
+async def test_to_front_needs_screen() -> None:
+    fleet, fake = _enabled()
+    with pytest.raises(InvalidParams):
+        await input_tool.input_mouse_move(fleet, "x5000", x=1, y=1,
+                                          to_front=True)
+    with pytest.raises(InvalidParams):
+        await input_tool.input_scroll(fleet, "x5000", screen="")
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_screen_to_front_sends_the_name() -> None:
+    fleet, fake = _enabled()
+    fake.responses["input.screen_to_front"] = {
+        "op": "screen_to_front", "was_front": False, "screen": "Workbench"}
+    res = await input_tool.input_screen_to_front(
+        fleet, "x5000", screen="Workbench")
+    assert fake.calls == [("input.screen_to_front", {"screen": "Workbench"})]
+    assert res.was_front is False and res.screen == "Workbench"
+
+
+# ---- qualifiers and input.button ------------------------------------
+
+_CAPS_QUALS = {"method_names": ["input.click", "input.button"]}
+
+
+@pytest.mark.asyncio
+async def test_click_without_qualifiers_keeps_the_old_wire_shape() -> None:
+    fleet, fake = _enabled()
+    await input_tool.input_click(fleet, "x5000", confirm=True)
+    assert [m for m, _ in fake.calls] == ["input.click"]
+    assert "qualifiers" not in fake.calls[0][1]
+
+
+@pytest.mark.asyncio
+async def test_click_and_drag_pass_qualifiers() -> None:
+    fleet, fake = _enabled()
+    fake.responses["proto.capabilities"] = _CAPS_QUALS
+    await input_tool.input_click(
+        fleet, "x5000", x=1, y=2, qualifiers=["Ctrl", "lshift"], confirm=True)
+    await input_tool.input_drag(
+        fleet, "x5000", from_x=0, from_y=0, to_x=10, to_y=10,
+        qualifiers=["alt"], confirm=True)
+    sent = [p for m, p in fake.calls if m != "proto.capabilities"]
+    assert sent[0]["qualifiers"] == ["ctrl", "lshift"]
+    assert sent[1]["qualifiers"] == ["alt"]
+
+
+@pytest.mark.asyncio
+async def test_qualifiers_refused_by_old_daemon() -> None:
+    """An older MCPd ignores unknown params and would click without the
+    keys: the host refuses and sends no event."""
+    fleet, fake = _enabled()
+    fake.responses["proto.capabilities"] = {"method_names": ["input.click"]}
+    with pytest.raises(NotCapable):
+        await input_tool.input_click(
+            fleet, "x5000", qualifiers=["ctrl"], confirm=True)
+    assert [m for m, _ in fake.calls] == ["proto.capabilities"]
+
+
+@pytest.mark.asyncio
+async def test_bad_qualifiers_rejected_before_the_wire() -> None:
+    fleet, fake = _enabled()
+    for bad in (["q"], "ctrl", ["ctrl", 3], ["ctrl", "lamiga", "ramiga"]):
+        with pytest.raises(InvalidParams):
+            await input_tool.input_click(
+                fleet, "x5000", qualifiers=bad, confirm=True)  # type: ignore[arg-type]
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_button_wire_params_and_result() -> None:
+    fleet, fake = _enabled()
+    fake.responses["input.button"] = {
+        "op": "button", "button": "right", "state": "down", "sent": True,
+        "was_down": False, "x": 5, "y": 6, "events": 1}
+    r = await input_tool.input_button(
+        fleet, "x5000", button="right", state="down", confirm=True)
+    assert fake.calls == [("input.button", {
+        "button": "right", "state": "down", "delay_ms": 15, "confirm": True})]
+    assert r.state == "down" and r.sent is True and r.was_down is False
+
+
+@pytest.mark.asyncio
+async def test_button_needs_confirm_and_valid_args() -> None:
+    fleet, fake = _enabled()
+    with pytest.raises(InvalidParams):
+        await input_tool.input_button(fleet, "x5000", state="down")
+    with pytest.raises(InvalidParams):
+        await input_tool.input_button(
+            fleet, "x5000", state="held", confirm=True)
+    with pytest.raises(InvalidParams):
+        await input_tool.input_button(
+            fleet, "x5000", button="fourth", state="up", confirm=True)
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_button_down_follows_allow_drag_but_up_does_not() -> None:
+    fleet, fake = _fleet(
+        input_block=InputConfig(enabled=True, allow_drag=False))
+    with pytest.raises(NotCapable):
+        await input_tool.input_button(
+            fleet, "x5000", state="down", confirm=True)
+    await input_tool.input_button(fleet, "x5000", state="up", confirm=True)
+    assert [m for m, _ in fake.calls] == ["input.button"]
+
+
+@pytest.mark.asyncio
+async def test_state_reports_buttons_down() -> None:
+    fleet, fake = _enabled()
+    fake.responses["input.state"] = {"enabled": True, "buttons_down": ["right"]}
+    st = await input_tool.input_state(fleet, "x5000")
+    assert st.buttons_down == ["right"]
+
+
+@pytest.mark.asyncio
+async def test_click_checks_qualifiers_before_any_wire_call() -> None:
+    """A bad qualifier is refused before the screen capability check."""
+    fleet, fake = _enabled()
+    with pytest.raises(InvalidParams):
+        await input_tool.input_click(
+            fleet, "x5000", qualifiers=["q"], screen="Workbench", confirm=True)
+    assert fake.calls == []

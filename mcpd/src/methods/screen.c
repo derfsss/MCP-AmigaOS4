@@ -91,7 +91,11 @@ static int png_chunk(BPTR fh, const char *type,
 
 /* ---- wb.screenshot ----------------------------------------------- */
 
-int wb_screenshot(cJSON *params, cJSON **out_result, cJSON **out_err) {
+/* The capture itself. `want`, when not NULL, selects the screen by
+ * pointer (held by the caller with LockPubScreen, so it cannot close);
+ * otherwise params.screen_index selects it by depth order. */
+static int _shot(cJSON *params, cJSON **out_result, cJSON **out_err,
+                 const struct Screen *want) {
     if (!IZ) {
         *out_err = rpc_make_error(MCPD_ERR_NOTCAPABLE,
             "z.library v53+ required for PNG encoding", NULL);
@@ -133,7 +137,8 @@ int wb_screenshot(cJSON *params, cJSON **out_result, cJSON **out_err) {
     ULONG lock = ii->LockIBase(0);
     int idx = 0;
     for (struct Screen *s = ib->FirstScreen; s != NULL; s = s->NextScreen) {
-        if (idx == screen_index) {
+        if (want ? s == want : idx == screen_index) {
+            if (want) screen_index = idx;
             target = s;
             width  = (int)s->Width;
             height = (int)s->Height;
@@ -208,7 +213,8 @@ int wb_screenshot(cJSON *params, cJSON **out_result, cJSON **out_err) {
     lock = ii->LockIBase(0);
     idx = 0;
     for (struct Screen *s = ib->FirstScreen; s != NULL; s = s->NextScreen) {
-        if (idx == screen_index) {
+        if (want ? s == want : idx == screen_index) {
+            if (want) screen_index = idx;
             if (s == target && (int)s->Width == width &&
                 (int)s->Height == height) {
                 if (pal) {
@@ -355,4 +361,58 @@ int wb_screenshot(cJSON *params, cJSON **out_result, cJSON **out_err) {
     cJSON_AddNumberToObject(r, "bytes", (double)bytes);
     *out_result = r;
     return 0;
+}
+
+
+/* wb.screenshot: params.screen (a public screen name) selects the
+ * screen by name, else params.screen_index by depth order (0 = the
+ * frontmost). The named screen is held with LockPubScreen for the
+ * whole capture, so it cannot close under it (intuition.doc
+ * LockPubScreen / UnlockPubScreen). */
+int wb_screenshot(cJSON *params, cJSON **out_result, cJSON **out_err) {
+    cJSON *js = cJSON_IsObject(params)
+        ? cJSON_GetObjectItemCaseSensitive(params, "screen") : NULL;
+    if (js == NULL || cJSON_IsNull(js))
+        return _shot(params, out_result, out_err, NULL);
+    if (!cJSON_IsString(js) || !js->valuestring || !js->valuestring[0]) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "screen must be a public screen name (see wb.publicscreens)",
+            NULL);
+        return 0;
+    }
+
+    struct Library *ibase = IExec->OpenLibrary("intuition.library", 50);
+    if (!ibase) {
+        *out_err = rpc_make_error(MCPD_ERR_INTERNAL,
+            "OpenLibrary intuition.library v50 failed", NULL);
+        return 0;
+    }
+    struct IntuitionIFace *ii = (struct IntuitionIFace *)
+        IExec->GetInterface(ibase, "main", 1, NULL);
+    if (!ii) {
+        IExec->CloseLibrary(ibase);
+        *out_err = rpc_make_error(MCPD_ERR_INTERNAL,
+            "GetInterface(intuition main) failed", NULL);
+        return 0;
+    }
+
+    struct Screen *want = ii->LockPubScreen((CONST_STRPTR)js->valuestring);
+    if (!want) {
+        IExec->DropInterface((struct Interface *)ii);
+        IExec->CloseLibrary(ibase);
+        cJSON *data = cJSON_CreateObject();
+        if (data) cJSON_AddStringToObject(data, "screen", js->valuestring);
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "no public screen by that name (see wb.publicscreens)", data);
+        return 0;
+    }
+
+    int rc = _shot(params, out_result, out_err, want);
+    if (*out_result)
+        cJSON_AddStringToObject(*out_result, "screen", js->valuestring);
+
+    ii->UnlockPubScreen(NULL, want);
+    IExec->DropInterface((struct Interface *)ii);
+    IExec->CloseLibrary(ibase);
+    return rc;
 }

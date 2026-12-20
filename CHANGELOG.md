@@ -1,5 +1,67 @@
 # Change log
 
+## 2.7 — Modifier keys, held buttons, restore points (not released)
+
+2.7 includes everything from 2.6, which was never released on its
+own. A 2.6 daemon has the screen methods but none of the input
+changes below.
+
+### Added
+
+- **Modifier keys on mouse input.** `input.click` and `input.drag`
+  take `qualifiers` (`["ctrl"]`, `["lshift"]`, ...): the keys are
+  pressed before the button, set in the qualifier of each mouse event
+  and released after it, so Ctrl+click and Shift+click reach programs
+  as they do from a real keyboard and mouse. Ctrl+LAmiga+RAmiga is
+  refused. The host refuses `qualifiers` for an MCPd without them.
+- **Held mouse buttons.** `input.button` presses or releases one
+  button and leaves it so: hold the right button over a menu, move
+  with `input.mouse_move` (moves carry the held button) and release
+  over an item, or drag in steps. `input.state` lists `buttons_down`;
+  `input.click` and `input.drag` refuse a button held this way. The
+  host refuses `state: "down"` where `allow_drag = false`.
+- **A QEMU build per target.** A target's own `qemu_binary` overrides
+  `paths.qemu_binary` for `qemu.start`.
+- **Restore points for QEMU machines.** `qemu.restore_point_set`
+  freezes a stopped machine's qcow2 disks behind overlays (the disk
+  moves to `restore-point/` beside it and an empty overlay takes its
+  name, so the machine's config and any other launcher are unchanged)
+  and saves its Kickstart files. `qemu.rollback` (`confirm=true`)
+  returns to that moment (0.06 s measured: it only replaces the
+  overlay, never copies the disk),
+  `qemu.restore_point_status` shows what is covered and changed, and
+  `qemu.restore_point_remove` (`confirm=true`) keeps the current state
+  and drops the point. Unlike `savevm` it works with a VirtFS share or
+  virgl attached. Covered: qcow2 disks that only machines configured
+  in the same folder use (a `work.qcow2` shared with machines in other
+  folders is skipped and listed); every target using the files must be
+  stopped. New
+  optional `[paths] qemu_img` (default: beside `qemu_binary`).
+
+## 2.6 — Several screens (never released on its own; ships in 2.7)
+
+### Added
+
+- **Screens by name.** `wb.screens` gives each screen its public
+  name, whether it is in front or active, and its own pointer
+  position; `wb.windows`, `wb.frontmost` and `input.state` give public
+  names too, and `input.state` the default public screen. A title can
+  change at any time and an index is only the depth order; the public
+  name is the handle to use.
+- **`wb.screenshot` by name.** `screen` captures a public screen
+  wherever it is in the depth order, held open while it is captured.
+- **Mouse input on a chosen screen.** Mouse events act on the
+  frontmost screen. `input.mouse_move`, `input.click`, `input.drag`
+  and `input.scroll` take `screen` and `to_front`: the call is refused
+  if the named screen is not in front, or brings it there first with
+  `to_front`. The new `input.screen_to_front` brings a screen forward
+  on its own. Each result names the screen used. With several
+  monitors, each showing its own screen, this is how input reaches
+  the other monitor.
+- The host tools refuse `screen` when the target's MCPd predates
+  2.6, because an older daemon ignores the parameter and would act on
+  the frontmost screen.
+
 ## 2.5 — Notifications that return
 
 ### Fixed

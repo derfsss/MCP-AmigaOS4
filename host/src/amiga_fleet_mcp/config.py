@@ -223,6 +223,8 @@ class TargetConfig(BaseModel):
     display_name: str | None = None
     machine: str | None = None
     qemu_config: Path | None = None
+    qemu_binary: Path | None = None
+    """QEMU for this target (e.g. a Celeritas build); default: paths.qemu_binary."""
     headless: bool = False
     tags: list[str] = Field(default_factory=list)
     channels: TargetChannels = Field(default_factory=TargetChannels)
@@ -244,6 +246,8 @@ class PathsConfig(BaseModel):
     # adtools_gdb here, and master_image / idle_timeout_s on targets.
     amiga_qemu_tests: Path | None = None
     qemu_binary: Path | None = None
+    qemu_img: Path | None = None
+    """qemu-img for restore points; default: the one beside qemu_binary."""
     sandboxvm: Path | None = None
     """Host-side path to a built ``bin/sandboxvm``. Used by
     ``sandbox.deploy`` to resolve the upload source when no explicit

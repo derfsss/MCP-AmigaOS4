@@ -218,6 +218,12 @@ Requires:
 
 `qemu.savevm` / `loadvm` / `list_snapshots` / `delete_snapshot`
 additionally require a qcow2 backing image with snapshot support.
+The restore-point tools (`qemu.restore_point_set`, `rollback`,
+`restore_point_status`, `restore_point_remove`) need `qemu-img`, found
+beside `qemu_binary` unless `[paths] qemu_img` names it, and qcow2
+disks that no machine in another folder uses. While a point is set, `hd0.qcow2`
+is an overlay: a copy of it alone is not a whole disk, so copy the
+`restore-point/` folder with it, or remove the point first.
 
 ### `installer.*`
 

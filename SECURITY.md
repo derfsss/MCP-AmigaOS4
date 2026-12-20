@@ -62,10 +62,10 @@ operator. In particular:
   minute. Boot the board first, then query it.
 - **Keyboard / mouse injection is off by default**: the `input.*`
   methods (`input.type`, `input.key`, `input.click`, `input.drag`,
-  `input.mouse_move`, `input.scroll`, `input.state`) let a remote
-  client type and click on the target as the logged-in user, in
-  whatever window happens to be focused. They are **disabled at the
-  daemon** and return `-32003` until the operator either starts
+  `input.button`, `input.mouse_move`, `input.scroll`, `input.state`)
+  let a remote client type and click on the target as the logged-in
+  user, in whatever window happens to be focused. They are **disabled
+  at the daemon** and return `-32003` until the operator either starts
   `MCPd` with `--enable-input` or creates the sentinel file
   `SYS:System/MCPd/ENABLE-INPUT` (see `MCPd-Enable-Input`) and
   restarts the daemon. The gate is read once at startup, so **no RPC
@@ -81,7 +81,9 @@ operator. In particular:
   destructive `power.*` tools (`power.on` / `power.off` /
   `power.toggle_stream` / `power.shell`), and the committing
   `input.*` tools (`input.type` / `input.key` / `input.click` /
-  `input.drag`) all require an explicit `confirm: true` parameter.
+  `input.drag` / `input.button`), and `qemu.rollback` /
+  `qemu.restore_point_remove` all require an explicit `confirm: true`
+  parameter.
   The daemon's `debug.write_memory` and `debug.write_register` also
   refuse a request without `confirm: true`, but the host's
   `debug_write_*` tools have no `confirm` parameter and always send
@@ -153,7 +155,11 @@ These are documented behaviours, not vulnerabilities:
   512 characters of text) and the daemon always releases any held
   modifier or mouse button before returning, including on the abort
   path — a truncated `input.drag` cannot leave the target with a
-  stuck mouse button. The gate itself is unchanged in 2.0.
+  stuck mouse button. The gate itself is unchanged in 2.0. The one
+  deliberate exception is `input.button` with `state: "down"`, which
+  leaves its button pressed until the caller sends `state: "up"`
+  (`input.state` lists `buttons_down`); the host refuses it where
+  `allow_drag = false`.
 
 ## Supported versions
 

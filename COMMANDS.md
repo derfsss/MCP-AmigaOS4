@@ -146,11 +146,11 @@ a missing volume fails instead of opening "Please insert volume".
 
 | Method | Description |
 |---|---|
-| `wb.screens` | List every open screen (walk from `IntuitionBase->FirstScreen`). |
-| `wb.windows` | List windows across all screens. |
+| `wb.screens` | List every open screen, front to back (walk from `IntuitionBase->FirstScreen`): `public_name` (the stable handle; `null` for a private screen), `frontmost`, `active`, `mouse_x`/`mouse_y` (each screen's own pointer position), title and geometry. |
+| `wb.windows` | List windows across all screens, each with its screen's title, `screen_public_name` and index. |
 | `wb.publicscreens` | Public-screens registry via `LockPubScreenList`. |
-| `wb.frontmost` | Frontmost screen, active screen, and active window. |
-| `wb.screenshot` | Capture a screen (frontmost or by `screen_index`) to a PNG on the target via `graphics.library` ReadPixelArray + `z.library` encode; the host tool downloads it. Works on real hardware **and** QEMU (unlike `qemu.screenshot`, which is QMP-only). |
+| `wb.frontmost` | Frontmost screen, active screen (each with `public_name`), and active window. |
+| `wb.screenshot` | Capture a screen to a PNG: by `screen` (a public screen name, held open while it is captured) or by `screen_index` (depth order, 0 = frontmost). The PNG is written on the target via `graphics.library` ReadPixelArray + `z.library` encode; the host tool downloads it. Works on real hardware **and** QEMU (unlike `qemu.screenshot`, which is QMP-only). |
 
 ### `input.*` (keyboard / mouse injection)
 
@@ -167,13 +167,26 @@ a missing volume fails instead of opening "Please insert volume".
 
 | Method | Confirm | Description |
 |---|---|---|
-| `input.state` | — | Pointer position, frontmost/active screen, active window + geometry. **Call this before `input.click`** so you know what you are about to click on. |
+| `input.state` | — | Pointer position (the frontmost screen's), frontmost/active screen (title and `*_public_name`), `default_public_screen`, active window + geometry, `buttons_down` (buttons held by `input.button`). **Call this before `input.click`** so you know what you are about to click on. |
 | `input.type` | ✅ | Type a string as keystrokes. `text` (≤512 chars; the host tool's own default limit is 128, `[targets.<name>.input] max_text_len`), `keymap` (`system` default / `us`), `delay_ms`. Layout-correct: characters are mapped through the target's `keymap.library` (`MapANSI`), including dead-key sequences. Unmappable characters are returned in `unmapped[]`, never silently dropped. |
 | `input.key` | ✅ | Press a key or chord: `keys: ["lamiga","q"]` (the host tool also takes `chord: "lamiga+q"`). All but the last entry must be modifiers. `ctrl+lamiga+ramiga` **reboots the machine** and additionally requires `confirm_reset: true`. |
 | `input.mouse_move` | — | Move the pointer: `x`+`y` (absolute) or `dx`/`dy` (relative, ±4096). Absolute targets are clamped to the frontmost screen and the achieved position is returned. `steps` (default 1) splits the motion into several events. `absolute_mode`: `delta` (default: read the pointer, then move by the difference) or `raw` (a true absolute event, for A/B testing on hardware). |
-| `input.click` | ✅ | Click at the pointer, or at `x`/`y`. `button` (`left`/`right`/`middle`), `count` (1–8). Returns the pointer position actually achieved, as `mouse_move` and `drag` do. |
-| `input.drag` | ✅ | Press at `from_x`/`from_y`, move to `to_x`/`to_y`, release. The button is always released, even if the call aborts on a budget overrun. |
+| `input.click` | ✅ | Click at the pointer, or at `x`/`y`. `button` (`left`/`right`/`middle`), `count` (1–8), `qualifiers` (modifier keys held during the click, e.g. `["ctrl"]` or `["lshift"]`; names as for `input.key`, `ctrl+lamiga+ramiga` refused). Returns the pointer position actually achieved, as `mouse_move` and `drag` do. |
+| `input.drag` | ✅ | Press at `from_x`/`from_y`, move to `to_x`/`to_y`, release. `qualifiers` as for `input.click`. The button is always released, even if the call aborts on a budget overrun. |
+| `input.button` | ✅ | Press (`state: "down"`) or release (`state: "up"`) one `button` and leave it so: hold the right button over a menu, move with `input.mouse_move` (moves carry the held button), release over an item. Optional `x`/`y` pre-move and `qualifiers`. A down is **not** released when the call returns — send the `up`; `input.click`/`input.drag` refuse a button held this way. A down on a held button sends nothing; an up without `x`/`y` ignores `screen`, so it always releases. |
+| `input.screen_to_front` | — | Bring a public screen (`screen`, required) to the front so the mouse methods act on it. Returns `was_front` and the screen now in front. With one monitor it hides the screen that was in front; with several, each monitor keeps showing its own frontmost screen. |
 | `input.scroll` | — | Mouse wheel. `clicks` (1–32), `direction`, `style`: `native` (default, AmigaOS 4's own `IECLASS_MOUSEWHEEL`, which applications receive as `IDCMP_EXTENDEDMOUSE` wheel data) or `newmouse` (the legacy NewMouse rawkey codes; on the X5000 an ordinary Intuition window receives nothing from these). |
+
+**Several screens or monitors.** Intuition keeps a pointer position
+per screen, and injected mouse events act on the frontmost screen;
+absolute coordinates are that screen's. `mouse_move`, `click`, `drag`
+and `scroll` take `screen` (a public name, as `wb.screens` lists it)
+and `to_front`: with `screen` alone the call is refused, and nothing
+is sent, if that screen is not in front (the error names the one
+that is); with `to_front: true` it is brought to the front first.
+Each result carries `screen`, the screen the events went to. Without
+`screen` the methods behave as before. The host tools refuse
+`screen` on an MCPd older than 2.6, which would ignore it.
 
 Per-call caps enforced by the daemon: 256 events, 20 s wall clock,
 512 characters of text, 64 drag steps, `delay_ms` 0–1000. A call that
@@ -232,7 +245,7 @@ prints the live list.
 | `exec_status` / `exec_output` / `exec_kill` / `exec_list` | `exec.*` job follow-up (`exec_kill` takes `wait_s`; `force=True` only for sandboxed jobs, and only where `sandbox_probe` reports `abort_supported`, which needs SandboxVM 1.1 or later). |
 | `wb_screens` / `wb_windows` / `wb_publicscreens` / `wb_frontmost` | `wb.*` introspection |
 | `wb_screenshot` | `wb.screenshot` — capture a screen to PNG on the target, download it, optionally inline it as base64. Works on real hardware, unlike the QMP-based `qemu_screenshot`. |
-| `input_state` / `input_type` / `input_key` / `input_mouse_move` / `input_click` / `input_drag` / `input_scroll` | `input.*` — **disabled by default**, needs the daemon gate *and* `[targets.<name>.input] enabled = true`. See [`input.*`](#input-keyboard--mouse-injection). |
+| `input_state` / `input_type` / `input_key` / `input_mouse_move` / `input_click` / `input_drag` / `input_button` / `input_scroll` / `input_screen_to_front` | `input.*` — **disabled by default**, needs the daemon gate *and* `[targets.<name>.input] enabled = true`. See [`input.*`](#input-keyboard--mouse-injection). |
 | `debug_task_snapshot` / `debug_symbol` / `debug_stacktrace` / `debug_write_memory` / `debug_write_register` / `debug_read_registers` / `debug_read_memory` / `debug_set_breakpoint` / `debug_clear_breakpoint` / `debug_step` / `debug_continue` / `debug_backtrace` / `debug_stop_reason` / `debug_detach` | `debug.*` (per-task IDebug + whole-system GDB stub). `debug_write_memory` and `debug_write_register` send the daemon's `confirm: true` themselves, so calling the tool is the confirmation. |
 | `events_wait` | `events.wait` (long-poll only). The other three `events.*` methods are exposed only as daemon RPC; clients invoke them via the transport directly. |
 | `app_notify` | `app.notify` |
@@ -247,6 +260,10 @@ prints the live list.
 | `qemu_status` | Whether a guest is alive, whoever started it, plus `owned` — true only when this process holds the QEMU handle (a `pid` is available only then). |
 | `qemu_screenshot` | PNG of the framebuffer via QMP `screendump`. |
 | `qemu_savevm` / `qemu_loadvm` / `qemu_list_snapshots` / `qemu_delete_snapshot` | Guest-state checkpoint / restore / inspect / delete (qcow2 internal snapshots, RAM included). QEMU refuses `savevm` while a VirtFS share (`SHARED:`) is mounted. `qemu_loadvm` refuses a name `info snapshots` does not list; a failed save or load leaves the VM running. |
+| `qemu_restore_point_set` | Set a restore point for a stopped machine. Each covered qcow2 disk moves to `restore-point/<name>` beside it and an empty overlay on it takes the disk's place, so configs and other launchers see no change. A disk is covered when every target using it has its config in this target's config folder. Kickstart files (`-device loader,file=` / `-initrd`) in that folder, of every target using the covered disks, are copied there too. Disks also used by machines in other folders (a shared `work.qcow2`), raw images, `fat:` folders, read-only and CD-ROM drives are skipped and listed. `replace=true` moves an existing point to now (commits the overlay into the base). Refused while any target using the files is running. |
+| `qemu_rollback` | Return a stopped machine to its restore point: each overlay is replaced by an empty one and the saved Kickstart files are copied back. Requires `confirm=true`. |
+| `qemu_restore_point_status` | Whether a point is set, its date, each disk's state (`set`, `plain`, `foreign-backing`) and overlay size, whether each Kickstart file differs from its saved copy, what was skipped, and which other targets share the files. |
+| `qemu_restore_point_remove` | Drop the restore point and keep the current state: the overlay is committed into the base, which becomes the plain disk again. Requires `confirm=true`. |
 
 The captured QEMU serial output is exposed as the read-only resource
 `amiga://{target}/qemu/serial_log`, not as a tool.
