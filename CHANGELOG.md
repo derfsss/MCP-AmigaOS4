@@ -23,6 +23,18 @@
 - The host tools refuse `screen` when the target's MCPd predates
   2.6, because an older daemon ignores the parameter and would act on
   the frontmost screen.
+- **Modifier keys on mouse input.** `input.click` and `input.drag`
+  take `qualifiers` (`["ctrl"]`, `["lshift"]`, ...): the keys are
+  pressed before the button, set in the qualifier of each mouse event
+  and released after it, so Ctrl+click and Shift+click reach programs
+  as they do from a real keyboard and mouse. Ctrl+LAmiga+RAmiga is
+  refused. The host refuses `qualifiers` for an MCPd without them.
+- **Held mouse buttons.** `input.button` presses or releases one
+  button and leaves it so: hold the right button over a menu, move
+  with `input.mouse_move` (moves carry the held button) and release
+  over an item, or drag in steps. `input.state` lists `buttons_down`;
+  `input.click` and `input.drag` refuse a button held this way. The
+  host refuses `state: "down"` where `allow_drag = false`.
 
 ## 2.5 — Notifications that return
 

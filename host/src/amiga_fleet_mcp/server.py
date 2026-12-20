@@ -1055,6 +1055,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         confirm: bool = False,
         screen: str | None = None,
         to_front: bool = False,
+        qualifiers: list[str] | None = None,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Click at the pointer, or at x/y if given. Requires input
@@ -1064,12 +1065,14 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         `screen` names the screen meant (a public name, see wb.screens):
         mouse input goes to the frontmost screen, so the call is refused
         if that screen is not in front, unless `to_front` brings it
-        there; the result names the screen used."""
+        there; the result names the screen used.
+        `qualifiers`: modifier keys held during the click, e.g. ["ctrl"]
+        or ["lshift"] (Ctrl+click, Shift+click)."""
         return await input_tool.input_click(
             fleet, fleet.resolve_target(target),
             button=button, count=count, x=x, y=y,
             delay_ms=delay_ms, confirm=confirm,
-            screen=screen, to_front=to_front,
+            screen=screen, to_front=to_front, qualifiers=qualifiers,
         )
 
     @mcp.tool(name="input_drag", title="input.drag")
@@ -1086,6 +1089,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         confirm: bool = False,
         screen: str | None = None,
         to_front: bool = False,
+        qualifiers: list[str] | None = None,
         target: str | None = None,
     ) -> input_tool.MouseResult:
         """Press at from_x/from_y, move to to_x/to_y, release. Requires
@@ -1095,11 +1099,44 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         `screen` names the screen meant (a public name, see wb.screens):
         mouse input goes to the frontmost screen, so the call is refused
         if that screen is not in front, unless `to_front` brings it
-        there; the result names the screen used."""
+        there; the result names the screen used.
+        `qualifiers`: modifier keys held during the drag."""
         return await input_tool.input_drag(
             fleet, fleet.resolve_target(target),
             from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y,
             button=button, steps=steps, delay_ms=delay_ms, confirm=confirm,
+            screen=screen, to_front=to_front, qualifiers=qualifiers,
+        )
+
+    @mcp.tool(name="input_button", title="input.button")
+    @archived("input.button", archive)
+    async def input_button(
+        *,
+        state: str,
+        button: str = "left",
+        x: int | None = None,
+        y: int | None = None,
+        qualifiers: list[str] | None = None,
+        delay_ms: int | None = None,
+        confirm: bool = False,
+        screen: str | None = None,
+        to_front: bool = False,
+        target: str | None = None,
+    ) -> input_tool.MouseResult:
+        """Press (state="down") or release (state="up") one mouse button
+        and leave it so -- e.g. hold the right button over a menu, move
+        with input_mouse_move, release over an item. Requires input
+        injection on host config and daemon, plus confirm=True. A down
+        is NOT released when the call returns: send the "up";
+        input_state lists buttons_down.
+        `screen` names the screen meant (a public name, see wb.screens):
+        mouse input goes to the frontmost screen, so the call is refused
+        if that screen is not in front, unless `to_front` brings it
+        there; the result names the screen used."""
+        return await input_tool.input_button(
+            fleet, fleet.resolve_target(target),
+            button=button, state=state, x=x, y=y, qualifiers=qualifiers,
+            delay_ms=delay_ms, confirm=confirm,
             screen=screen, to_front=to_front,
         )
 
@@ -1891,17 +1928,18 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         """input.* (keyboard / mouse injection) dispatcher. `method` is
         one of:
 
-          state, type, key, mouse_move, click, drag, scroll,
+          state, type, key, mouse_move, click, drag, button, scroll,
           screen_to_front
 
         Mouse methods take screen (a public screen name) and to_front;
-        see input_click.
+        see input_click. click/drag/button take qualifiers (modifier
+        keys held, e.g. ["ctrl"]).
 
         DISABLED BY DEFAULT behind two gates: the target's host config
         ([targets.<name>.input] enabled = true) and the daemon itself
         (MCPd --enable-input, or SYS:System/MCPd/ENABLE-INPUT on the
         target). The daemon gate is the real control. type/key/click/
-        drag additionally require confirm=True.
+        drag/button additionally require confirm=True.
         """
         return await _ns({
             "state":      input_tool.input_state,
@@ -1910,6 +1948,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
             "mouse_move": input_tool.input_mouse_move,
             "click":      input_tool.input_click,
             "drag":       input_tool.input_drag,
+            "button":     input_tool.input_button,
             "scroll":     input_tool.input_scroll,
             "screen_to_front": input_tool.input_screen_to_front,
         }, method, params or {})

@@ -206,7 +206,7 @@ breakdown.
 | `installer.*` | Native AmigaOS 4.1 FE installer pipeline: list machines, scan host sources, preflight, mount / unmount ISO, recursive copy, LHA extraction, Kicklayout read / write / patch, staged upload, per-machine install (`installer.run` / `installer.install_x5000`), and post-install verification. |
 | `serial.*` | Host-side serial-capture lifecycle: start, stop, status, read, tail, clear. Captures a target's debug UART (e.g. X5000 rear-panel DB9) into a host-side log so kernel-debug output during boot or crash recovery can be read without a terminal program tying up the cable. |
 | `power.*` | Host-side X5000 / A1222 MCU debug-shell driver over the FTDI USB-TTL header (X5000 P18, A1222 P15). `power.on` boots a powered-off box; `power.off` shuts it down; `power.toggle_stream(watch_s)` captures continuous sensor blocks; plus `help`, `identify`, `identify_dates`, `sensors`, `shell`. The only software power-on path on real X5000 — bypasses MCPd entirely so it works when AOS is off or wedged. |
-| `input.*` | Keyboard and mouse injection: pointer state, type, key chords, move, click, drag, scroll. **Disabled by default at the daemon** — see [Driving the target's UI](#driving-the-targets-ui-input). |
+| `input.*` | Keyboard and mouse injection: pointer state, type, key chords, move, click and drag (with modifier keys), held buttons, scroll. **Disabled by default at the daemon** — see [Driving the target's UI](#driving-the-targets-ui-input). |
 | `sandbox.*` | Run programs and drivers inside SandboxVM so a guest crash doesn't take the machine down: probe, deploy, run one guest, run a resident driver, run a batch, read the last trap. See [Driver / program iteration](#driver--program-iteration-via-sandboxvm-sandbox). |
 
 Every tool exists in two forms: a fine-grained tool per method
@@ -690,6 +690,8 @@ of text, and 64 drag steps. A call that hits a cap stops cleanly and
 returns `truncated: true`. The daemon always releases held modifiers
 and mouse buttons before returning, including on the abort path, so a
 truncated `input.drag` cannot leave the machine with a stuck button.
+The one exception is `input.button` with `state="down"`, which keeps
+its button pressed on purpose until you send `state="up"`.
 
 The host refuses earlier than that by default: `input.type` takes at
 most 128 characters (`[targets.<n>.input] max_text_len`; typing costs
@@ -698,8 +700,33 @@ daemon's 512), and a call that needs more than `max_events` (256)
 events is refused before anything is sent. Text must be Latin-1;
 other characters are refused by name.
 
-`[targets.<n>.input] allow_drag = false` disables `input.drag` alone
-while leaving the rest of the surface available.
+`[targets.<n>.input] allow_drag = false` disables `input.drag` (and
+`input.button` with `state="down"`) while leaving the rest of the
+surface available.
+
+### Qualifiers and held buttons
+
+```
+input.click   x=.. y=.. qualifiers=["ctrl"] confirm=true     # Ctrl+click
+input.drag    ... qualifiers=["lshift"] confirm=true          # Shift+drag
+input.button  button="right" state="down" confirm=true        # hold the menu button
+input.mouse_move x=.. y=..                                    # moves carry the held button
+input.button  button="right" state="up" confirm=true          # release over the item
+```
+
+`qualifiers` (shift/lshift/rshift, ctrl, alt/lalt/ralt,
+amiga/lamiga/ramiga, capslock) presses the modifier keys before the
+button, sets them in the qualifier of every mouse event of the call,
+and releases them afterwards; ctrl+lamiga+ramiga is refused. The host
+refuses `qualifiers` when the target's MCPd predates them, because an
+older daemon ignores the field and would click without the keys.
+
+`input.button` is the one input call that does NOT release what it
+pressed: always send the matching `up`. `input.state` lists
+`buttons_down`, and `input.click` / `input.drag` refuse a button that
+`input.button` holds. The daemon only knows what it pressed itself: if
+the real mouse button was used meanwhile, or MCPd restarted while a
+button was held, send `up` to put both sides back in step.
 
 ## Out-of-band power control (`power.*`)
 

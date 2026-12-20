@@ -490,6 +490,71 @@ static const named_key *_find_named_key(const char *name) {
 }
 
 
+/* Optional "qualifiers" on input.click / input.drag / input.button:
+ * an array of modifier names from g_named_keys (shift/lshift/rshift,
+ * ctrl, alt/lalt/ralt, amiga/lamiga/ramiga, capslock). The modifiers
+ * are pressed as real rawkey events before the button event, carried
+ * in ie_Qualifier of every mouse event of the call, and released by
+ * _inject_close(). Absent or empty: n = 0, behaviour as before.
+ * Ctrl+LAmiga+RAmiga is refused: that chord reboots the machine. */
+static int _parse_qualifiers(cJSON *params, const named_key **out, int *n,
+                             cJSON **out_err) {
+    *n = 0;
+    cJSON *jq = cJSON_GetObjectItemCaseSensitive(params, "qualifiers");
+    if (!jq || cJSON_IsNull(jq)) return 0;
+    if (!cJSON_IsArray(jq)) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "qualifiers must be an array of modifier names, "
+            "e.g. [\"ctrl\"] or [\"lshift\"]", NULL);
+        return -1;
+    }
+    int cnt = cJSON_GetArraySize(jq);
+    if (cnt > INPUT_MAX_CHORD_KEYS) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "qualifiers may contain at most 8 entries", NULL);
+        return -1;
+    }
+    int has_ctrl = 0, has_lamiga = 0, has_ramiga = 0;
+    for (int i = 0; i < cnt; i++) {
+        cJSON *e = cJSON_GetArrayItem(jq, i);
+        const named_key *k = (cJSON_IsString(e) && e->valuestring)
+                             ? _find_named_key(e->valuestring) : NULL;
+        if (!k || k->qual == 0) {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                "qualifiers[%d] must be a modifier name (shift, lshift, "
+                "rshift, ctrl, alt, lalt, ralt, amiga, lamiga, ramiga, "
+                "capslock)", i);
+            *out_err = rpc_make_error(MCPD_ERR_INVPARAMS, msg, NULL);
+            return -1;
+        }
+        if (k->code == RAW_CTRL)   has_ctrl = 1;
+        if (k->code == RAW_LAMIGA) has_lamiga = 1;
+        if (k->code == RAW_RAMIGA) has_ramiga = 1;
+        int dup = 0;   /* "shift" and "lshift" are one key: press it once */
+        for (int j = 0; j < *n; j++)
+            if (out[j]->code == k->code) dup = 1;
+        if (!dup) out[(*n)++] = k;
+    }
+    if (has_ctrl && has_lamiga && has_ramiga) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "qualifiers ctrl+lamiga+ramiga would reboot the machine; "
+            "use input.key with confirm_reset for that", NULL);
+        return -1;
+    }
+    return 0;
+}
+
+
+/* Buttons left pressed by input.button state="down", as
+ * IEQUALIFIER_*BUTTON bits. Shared by all connection processes (one
+ * daemon, one pointer). Mouse moves carry these bits, so a press /
+ * move / release done in separate calls looks like a real drag. They
+ * are NOT released by _inject_close(): letting go is the caller's job
+ * (input.button state="up"); input.state reports what is still held. */
+static volatile uint16_t g_buttons_down = 0;
+
+
 /* ---- injection context -------------------------------------------- */
 
 typedef struct {
@@ -584,7 +649,7 @@ static int _key_event(inject_ctx *c, uint8_t code, int up, uint16_t qual) {
  * even if we bail out early. */
 static int _push_modifier(inject_ctx *c, const named_key *k) {
     if (c->n_held_mods >= INPUT_MAX_CHORD_KEYS) return -1;
-    if (_key_event(c, k->code, 0, c->held_quals) != 0) return -1;
+    if (_key_event(c, k->code, 0, c->held_quals | g_buttons_down) != 0) return -1;
     c->held_quals |= k->qual;
     c->held_mods[c->n_held_mods++] = k->code;
     return 0;
@@ -601,7 +666,7 @@ static void _release_modifiers(inject_ctx *c) {
         _ev_reset(c);
         c->ev->ie_Class     = IECLASS_RAWKEY;
         c->ev->ie_Code      = (UWORD)(code | IECODE_UP_PREFIX);
-        c->ev->ie_Qualifier = c->held_quals;
+        c->ev->ie_Qualifier = c->held_quals | g_buttons_down;
         c->ev->ie_NextEvent = NULL;
         if (c->itimer) c->itimer->GetSysTime(&c->ev->ie_TimeStamp);
         c->io->io_Command = IND_WRITEEVENT;
@@ -618,7 +683,10 @@ static void _release_buttons(inject_ctx *c) {
     _ev_reset(c);
     c->ev->ie_Class     = IECLASS_RAWMOUSE;
     c->ev->ie_Code      = (UWORD)(c->held_button_code | IECODE_UP_PREFIX);
-    c->ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
+    /* held_quals: a drag with qualifiers lets go of the button while
+     * the modifier keys are still down (they are released after). */
+    c->ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c->held_quals
+                          | g_buttons_down;
     c->ev->ie_X = 0;
     c->ev->ie_Y = 0;
     c->ev->ie_NextEvent = NULL;
@@ -1070,6 +1138,18 @@ int input_state(cJSON *params, cJSON **out_result, cJSON **out_err) {
      * Present so the field exists unconditionally in the schema and a
      * client can read one shape regardless of how it got the object. */
     cJSON_AddBoolToObject(r, "enabled", 1);
+
+    /* Buttons input.button left pressed (not the physical mouse). */
+    {
+        uint16_t b = g_buttons_down;
+        cJSON *hb = cJSON_AddArrayToObject(r, "buttons_down");
+        if (b & IEQUALIFIER_LEFTBUTTON)
+            cJSON_AddItemToArray(hb, cJSON_CreateString("left"));
+        if (b & IEQUALIFIER_RBUTTON)
+            cJSON_AddItemToArray(hb, cJSON_CreateString("right"));
+        if (b & IEQUALIFIER_MIDBUTTON)
+            cJSON_AddItemToArray(hb, cJSON_CreateString("middle"));
+    }
 
     *out_result = r;
     return 0;
@@ -1534,7 +1614,7 @@ int input_mouse_move(cJSON *params, cJSON **out_result, cJSON **out_err) {
         _ev_reset(&c);
         c.ev->ie_Class     = IECLASS_RAWMOUSE;
         c.ev->ie_Code      = IECODE_NOBUTTON;
-        c.ev->ie_Qualifier = 0;   /* no RELATIVEMOUSE => absolute */
+        c.ev->ie_Qualifier = g_buttons_down; /* no RELATIVEMOUSE => absolute */
         c.ev->ie_X = (WORD)target_x;
         c.ev->ie_Y = (WORD)target_y;
         _write_event(&c);
@@ -1549,7 +1629,8 @@ int input_mouse_move(cJSON *params, cJSON **out_result, cJSON **out_err) {
             _ev_reset(&c);
             c.ev->ie_Class     = IECLASS_RAWMOUSE;
             c.ev->ie_Code      = IECODE_NOBUTTON;
-            c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_buttons;
+            c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_buttons
+                                 | g_buttons_down;
             c.ev->ie_X = (WORD)sx;
             c.ev->ie_Y = (WORD)sy;
             if (_write_event(&c) != 0) break;
@@ -1603,7 +1684,7 @@ static int _button_code(const char *name, uint8_t *code, uint16_t *qual) {
 
 /* ---- input.click --------------------------------------------------- *
  *
- * params: button ("left"), count (1), x/y (optional pre-move),
+ * params: button ("left"), count (1), x/y (optional pre-move), qualifiers,
  *         delay_ms, confirm (REQUIRED)
  *
  * Confirm is required because a click lands on whatever is under the
@@ -1623,6 +1704,12 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
             "button must be \"left\", \"right\" or \"middle\"", NULL);
         return 0;
     }
+    if (g_buttons_down & bqual) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "that button is held by input.button; release it first "
+            "(input.button state=\"up\")", NULL);
+        return 0;
+    }
 
     long long count = p_int(params, "count", 1);
     if (count < 1 || count > 8) {
@@ -1633,6 +1720,10 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     int delay;
     if (_get_delay(params, INPUT_DEF_BUTTON_MS, &delay, out_err) != 0) return 0;
+
+    const named_key *quals[INPUT_MAX_CHORD_KEYS];
+    int nquals = 0;
+    if (_parse_qualifiers(params, quals, &nquals, out_err) != 0) return 0;
     if (_screen_select(params, 0, NULL, out_err) != 0) return 0;
 
     /* Optional pre-move. Done as a relative delta for the same reason
@@ -1661,20 +1752,28 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
         _ev_reset(&c);
         c.ev->ie_Class     = IECLASS_RAWMOUSE;
         c.ev->ie_Code      = IECODE_NOBUTTON;
-        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
+        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | g_buttons_down;
         c.ev->ie_X = (WORD)dx;
         c.ev->ie_Y = (WORD)dy;
         _write_event(&c);
         _delay_ms(&c, delay);
     }
 
-    for (int i = 0; i < (int)count; i++) {
+    /* Qualifier keys go down after the move and before the press;
+     * _inject_close releases them after the button. */
+    int keys_ok = 1;
+    for (int i = 0; i < nquals && keys_ok; i++)
+        if (_push_modifier(&c, quals[i]) != 0) keys_ok = 0;
+    if (nquals) _delay_ms(&c, delay);
+
+    for (int i = 0; keys_ok && i < (int)count; i++) {
         /* Press. ie_X/ie_Y stay 0 so the click does not nudge the
          * pointer off the thing we just aimed at. */
         _ev_reset(&c);
         c.ev->ie_Class     = IECLASS_RAWMOUSE;
         c.ev->ie_Code      = bcode;
-        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
+        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_quals
+                             | g_buttons_down;
         c.ev->ie_X = 0; c.ev->ie_Y = 0;
         if (_write_event(&c) != 0) break;
         c.held_button_code = bcode;
@@ -1685,7 +1784,8 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
         _ev_reset(&c);
         c.ev->ie_Class     = IECLASS_RAWMOUSE;
         c.ev->ie_Code      = (UWORD)(bcode | IECODE_UP_PREFIX);
-        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
+        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_quals
+                             | g_buttons_down;
         c.ev->ie_X = 0; c.ev->ie_Y = 0;
         if (_write_event(&c) != 0) break;
         c.held_button_code = 0;
@@ -1729,7 +1829,7 @@ int input_click(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
 /* ---- input.drag ---------------------------------------------------- *
  *
- * params: from_x, from_y, to_x, to_y, button ("left"), steps (16),
+ * params: from_x, from_y, to_x, to_y, button ("left"), steps (16), qualifiers,
  *         delay_ms, confirm (REQUIRED)
  *
  * The riskiest method here: a drag can move, resize, or drag-to-trash.
@@ -1761,6 +1861,12 @@ int input_drag(cJSON *params, cJSON **out_result, cJSON **out_err) {
             "button must be \"left\", \"right\" or \"middle\"", NULL);
         return 0;
     }
+    if (g_buttons_down & bqual) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "that button is held by input.button; release it first "
+            "(input.button state=\"up\")", NULL);
+        return 0;
+    }
 
     long long steps = p_int(params, "steps", 16);
     if (steps < 1 || steps > INPUT_MAX_DRAG_STEPS) {
@@ -1771,6 +1877,10 @@ int input_drag(cJSON *params, cJSON **out_result, cJSON **out_err) {
 
     int delay;
     if (_get_delay(params, INPUT_DEF_MOVE_MS, &delay, out_err) != 0) return 0;
+
+    const named_key *quals[INPUT_MAX_CHORD_KEYS];
+    int nquals = 0;
+    if (_parse_qualifiers(params, quals, &nquals, out_err) != 0) return 0;
 
     if (_screen_select(params, 0, NULL, out_err) != 0) return 0;
     int cx, cy, w, h;
@@ -1796,17 +1906,24 @@ int input_drag(cJSON *params, cJSON **out_result, cJSON **out_err) {
     _ev_reset(&c);
     c.ev->ie_Class     = IECLASS_RAWMOUSE;
     c.ev->ie_Code      = IECODE_NOBUTTON;
-    c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
+    c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | g_buttons_down;
     c.ev->ie_X = (WORD)(fx - cx);
     c.ev->ie_Y = (WORD)(fy - cy);
     if (_write_event(&c) != 0) goto drag_done;
     _delay_ms(&c, INPUT_DEF_BUTTON_MS);
 
+    /* 1b. qualifier keys down (released by _inject_close after the
+     *     button) */
+    for (int i = 0; i < nquals; i++)
+        if (_push_modifier(&c, quals[i]) != 0) goto drag_done;
+    if (nquals) _delay_ms(&c, INPUT_DEF_BUTTON_MS);
+
     /* 2. button down -- recorded in ctx so _inject_close can undo it */
     _ev_reset(&c);
     c.ev->ie_Class     = IECLASS_RAWMOUSE;
     c.ev->ie_Code      = bcode;
-    c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
+    c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_quals
+                         | g_buttons_down;
     c.ev->ie_X = 0; c.ev->ie_Y = 0;
     if (_write_event(&c) != 0) goto drag_done;
     c.held_button_code = bcode;
@@ -1825,7 +1942,8 @@ int input_drag(cJSON *params, cJSON **out_result, cJSON **out_err) {
             _ev_reset(&c);
             c.ev->ie_Class     = IECLASS_RAWMOUSE;
             c.ev->ie_Code      = IECODE_NOBUTTON;
-            c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_buttons;
+            c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_buttons
+                                 | c.held_quals | g_buttons_down;
             c.ev->ie_X = (WORD)sx;
             c.ev->ie_Y = (WORD)sy;
             if (_write_event(&c) != 0) goto drag_done;
@@ -1843,6 +1961,147 @@ drag_done:
         cJSON_AddStringToObject(r, "mode", "absolute");
         cJSON_AddStringToObject(r, "button", bname);
         _inject_close(&c);
+        {
+            cJSON *pe = NULL;
+            int ex, ey, ew, eh;
+            if (_pointer_pos(&ex, &ey, &ew, &eh, &pe) == 0) {
+                cJSON_AddNumberToObject(r, "x", (double)ex);
+                cJSON_AddNumberToObject(r, "y", (double)ey);
+            } else {
+                cJSON_AddNullToObject(r, "x");
+                cJSON_AddNullToObject(r, "y");
+                if (pe) cJSON_Delete(pe);
+            }
+        }
+        _add_screen(r);
+        _add_common(r, &c);
+        *out_result = r;
+    }
+    return 0;
+}
+
+
+/* ---- input.button -------------------------------------------------- *
+ *
+ * params: button ("left"|"right"|"middle"), state ("down"|"up",
+ *         REQUIRED), x/y (optional pre-move), qualifiers (optional,
+ *         as input.click; pressed only around this one event),
+ *         screen/to_front (as input.click), delay_ms, confirm (REQUIRED)
+ *
+ * Presses OR releases one button and leaves it so, for what a single
+ * click or drag cannot do: hold the right button while a menu is open,
+ * move with input.mouse_move (which carries the held button), release
+ * over an item. Unlike click/drag, a "down" is deliberately NOT undone
+ * when the call returns. The caller must send the matching "up";
+ * input.state lists buttons_down until then. "up" on a button that is
+ * not held still sends the release (harmless, and the way to clear a
+ * button whose state is unknown) and reports was_down:false. A "down"
+ * on a button already held sends nothing (sent:false, was_down:true):
+ * a second press would reach programs as a second SELECTDOWN/MENUDOWN.
+ * An "up" without x/y skips the screen check, so a button can always
+ * be let go, even when its screen is no longer in front.
+ */
+int input_button(cJSON *params, cJSON **out_result, cJSON **out_err) {
+    INPUT_GATE();
+    if (_require_confirm(params, "input.button", out_err) != 0) return 0;
+
+    cJSON *jb = cJSON_GetObjectItemCaseSensitive(params, "button");
+    const char *bname = (cJSON_IsString(jb) && jb->valuestring)
+                        ? jb->valuestring : "left";
+    uint8_t bcode; uint16_t bqual;
+    if (!_button_code(bname, &bcode, &bqual)) {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "button must be \"left\", \"right\" or \"middle\"", NULL);
+        return 0;
+    }
+
+    cJSON *js = cJSON_GetObjectItemCaseSensitive(params, "state");
+    int down;
+    if (cJSON_IsString(js) && js->valuestring
+        && strcmp(js->valuestring, "down") == 0) down = 1;
+    else if (cJSON_IsString(js) && js->valuestring
+        && strcmp(js->valuestring, "up") == 0) down = 0;
+    else {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "state must be \"down\" or \"up\"", NULL);
+        return 0;
+    }
+
+    int delay;
+    if (_get_delay(params, INPUT_DEF_BUTTON_MS, &delay, out_err) != 0) return 0;
+
+    const named_key *quals[INPUT_MAX_CHORD_KEYS];
+    int nquals = 0;
+    if (_parse_qualifiers(params, quals, &nquals, out_err) != 0) return 0;
+
+    cJSON *jx = cJSON_GetObjectItemCaseSensitive(params, "x");
+    cJSON *jy = cJSON_GetObjectItemCaseSensitive(params, "y");
+    int want_move = (cJSON_IsNumber(jx) && cJSON_IsNumber(jy));
+    if ((down || want_move)
+        && _screen_select(params, 0, NULL, out_err) != 0) return 0;
+    int dx = 0, dy = 0;
+    if (want_move) {
+        int cx, cy, w, h;
+        if (_pointer_pos(&cx, &cy, &w, &h, out_err) != 0) return 0;
+        int tx = (int)jx->valuedouble;
+        int ty = (int)jy->valuedouble;
+        if (tx < 0) tx = 0;
+        if (ty < 0) ty = 0;
+        if (tx > w - 1) tx = w - 1;
+        if (ty > h - 1) ty = h - 1;
+        dx = tx - cx;
+        dy = ty - cy;
+    }
+
+    int was_down = (g_buttons_down & bqual) != 0;
+    int sent = 0;
+
+    inject_ctx c;
+    if (_inject_open(&c, out_err) != 0) { _inject_close(&c); return 0; }
+
+    if (want_move && (dx || dy)) {
+        _ev_reset(&c);
+        c.ev->ie_Class     = IECLASS_RAWMOUSE;
+        c.ev->ie_Code      = IECODE_NOBUTTON;
+        c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | g_buttons_down;
+        c.ev->ie_X = (WORD)dx;
+        c.ev->ie_Y = (WORD)dy;
+        if (_write_event(&c) != 0) goto button_done;
+        _delay_ms(&c, delay);
+    }
+
+    if (down && was_down) goto button_done;   /* already held: no 2nd press */
+
+    for (int i = 0; i < nquals; i++)
+        if (_push_modifier(&c, quals[i]) != 0) goto button_done;
+    if (nquals) _delay_ms(&c, delay);
+
+    _ev_reset(&c);
+    c.ev->ie_Class     = IECLASS_RAWMOUSE;
+    c.ev->ie_Code      = down ? bcode : (UWORD)(bcode | IECODE_UP_PREFIX);
+    /* the other held buttons; this button's own bit stays out, as in
+     * input.click */
+    c.ev->ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE | c.held_quals
+                         | (uint16_t)(g_buttons_down & ~bqual);
+    c.ev->ie_X = 0; c.ev->ie_Y = 0;
+    if (_write_event(&c) == 0) {
+        sent = 1;
+        IExec->Forbid();   /* connection processes share the mask */
+        if (down) g_buttons_down |= bqual;
+        else      g_buttons_down &= (uint16_t)~bqual;
+        IExec->Permit();
+    }
+    if (nquals) _delay_ms(&c, delay);
+
+button_done:
+    {
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddStringToObject(r, "op", "button");
+        cJSON_AddStringToObject(r, "button", bname);
+        cJSON_AddStringToObject(r, "state", down ? "down" : "up");
+        cJSON_AddBoolToObject(r, "sent", sent);
+        cJSON_AddBoolToObject(r, "was_down", was_down);
+        _inject_close(&c);   /* releases the qualifier keys, not the button */
         {
             cJSON *pe = NULL;
             int ex, ey, ew, eh;
