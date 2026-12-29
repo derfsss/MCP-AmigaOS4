@@ -1,5 +1,27 @@
 # Change log
 
+## 2.8 — A clean stop (not released)
+
+2.8 includes everything from 2.7, which was never released on its own.
+
+### Fixed
+
+- **MCPd stops cleanly at Ctrl-C.** The connection processes and the
+  discovery responder run code of the MCPd binary, but MCPd did not
+  wait for them (nor ever stop the responder), so they could go on in
+  memory that was already free. It now asks each one to end, breaks
+  the commands they wait for and leaves only when they are gone. A
+  process that has crashed is not waited for.
+- **MCPd's own processes cannot end too early.** A process that ends
+  before `CreateNewProc()` has returned can damage DOS's process list.
+  They now begin only after that.
+- **The crash hook no longer outlives MCPd.** AmigaOS calls it whenever
+  a program that has it opens or closes a library, or ends. The shell
+  that ran MCPd and every program started through MCPd kept it after
+  MCPd had ended, so the next such call jumped into freed memory. In
+  practice stopping MCPd, or its restart by MCPd-Watchdog, could take
+  the whole machine down.
+
 ## 2.7 — Modifier keys, held buttons, restore points (not released)
 
 2.7 includes everything from 2.6, which was never released on its
@@ -37,24 +59,6 @@ changes below.
   folders is skipped and listed); every target using the files must be
   stopped. New
   optional `[paths] qemu_img` (default: beside `qemu_binary`).
-
-### Fixed
-
-- **MCPd stops cleanly at Ctrl-C.** The connection processes and the
-  discovery responder run code of the MCPd binary, but MCPd did not
-  wait for them (nor ever stop the responder), so they could go on in
-  memory that was already free. It now asks each one to end, breaks
-  the commands they wait for and leaves only when they are gone. A
-  process that has crashed is not waited for.
-- **MCPd's own processes cannot end too early.** A process that ends
-  before `CreateNewProc()` has returned can damage DOS's process list.
-  They now begin only after that.
-- **The crash hook no longer outlives MCPd.** AmigaOS calls it whenever
-  a program that has it opens or closes a library, or ends. The shell
-  that ran MCPd and every program started through MCPd kept it after
-  MCPd had ended, so the next such call jumped into freed memory. In
-  practice stopping MCPd, or its restart by MCPd-Watchdog, could take
-  the whole machine down.
 
 ## 2.6 — Several screens (never released on its own; ships in 2.7)
 
