@@ -47,6 +47,9 @@ struct job_info {
  * worker is spawned. Returns 0 on success. */
 int jobs_init(void);
 
+/* Send CTRL-C to each running job that has not had it yet. */
+void jobs_break_running(void);
+
 /* Ask running jobs to stop (CTRL-C) and wait for them; the port and
  * table are freed only once none is left running. */
 void jobs_shutdown(void);

@@ -25,6 +25,7 @@
  */
 
 #include "../rpc.h"
+#include "../workers.h"
 #include "methods.h"
 
 #include <stdint.h>
@@ -162,6 +163,7 @@ int events_wait(cJSON *params, cJSON **out_result, cJSON **out_err) {
         elapsed += POLL_PERIOD_MS;
 
         /* Bail early on Ctrl-C. */
+        if (workers_stopping()) break;
         if (IExec->SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) break;
 
         if (want_alert || want_excpt) {

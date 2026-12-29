@@ -17,6 +17,7 @@
  */
 
 #include "discovery.h"
+#include "workers.h"
 #include "rpc.h"
 
 #include <stdint.h>
@@ -314,6 +315,8 @@ static void _discovery_loop(void) {
             sock, buf, sizeof(buf) - 1, 0,
             (struct sockaddr *)&peer, &peer_len);
 
+        /* CTRL-C from workers_stop() ends recvfrom(). */
+        if (workers_stopping()) break;
         if (IExec->SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) break;
 
         if (got <= 0) continue;
@@ -374,8 +377,9 @@ done:
 }
 
 
-/* Task entry point. NP_Entry calls this. */
-static void _discovery_task_entry(void) {
+/* What the responder's process runs (workers.c). */
+static void _discovery_task_entry(int32 arg) {
+    (void)arg;
     _discovery_loop();
 }
 
@@ -384,17 +388,5 @@ int discovery_start(int methods_advertised, uint16_t tcp_port) {
     g_methods_advertised = methods_advertised;
     g_tcp_port = tcp_port;
 
-    struct Process *p = IDOS->CreateNewProcTags(
-        NP_Entry,     (Tag)_discovery_task_entry,
-        NP_Name,      (Tag)"MCPd Discovery",
-        NP_StackSize, 65536,
-        NP_Priority,  0,
-        NP_Output,    (Tag)ZERO,
-        NP_Input,     (Tag)ZERO,
-        NP_Error,     (Tag)ZERO,
-        NP_CloseOutput, FALSE,
-        NP_CloseInput,  FALSE,
-        NP_CloseError,  FALSE,
-        TAG_DONE);
-    return p ? 0 : -1;
+    return worker_start(_discovery_task_entry, 0, "MCPd Discovery", 0);
 }

@@ -158,6 +158,8 @@ static void _srv_set_blanker(int allow) {
 
 static int32 _srv_entry(STRPTR args, int32 len, struct ExecBase *sysbase) {
     (void)args; (void)len; (void)sysbase;
+    /* Not before CreateNewProcTags() has returned: see workers.c. */
+    IExec->Wait(SIGBREAKF_CTRL_F);
     struct Task *me = IExec->FindTask(NULL);
 
     int8 wake_bit = (int8)IExec->AllocSignal(-1);
@@ -349,6 +351,7 @@ void applib_register(void) {
         TAG_DONE);
     if (!p) goto fail;
     g_srv_alive = 1;
+    IExec->Signal(&p->pr_Task, SIGBREAKF_CTRL_F);
     for (int i = 0; i < 250 && g_srv_state == 0; i++) IDOS->Delay(1);
     return;
 

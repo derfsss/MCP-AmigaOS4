@@ -2,6 +2,7 @@
 
 #include "jobs.h"
 #include "rpc.h"
+#include "workers.h"
 #include "methods/methods.h"
 
 #include <stdio.h>
@@ -155,6 +156,20 @@ int jobs_init(void) {
     return 0;
 }
 
+void jobs_break_running(void) {
+    if (!g_sem) return;
+    for (int i = 0; i < JOB_SLOTS; i++) {
+        uint32_t id = 0;
+        IExec->ObtainSemaphore(g_sem);
+        if (g_jobs[i].in_use && g_jobs[i].state == JOB_RUNNING &&
+            !(g_jobs[i].signals_sent & SIGBREAKF_CTRL_C)) {
+            id = g_jobs[i].id;
+        }
+        IExec->ReleaseSemaphore(g_sem);
+        if (id) jobs_signal(id, SIGBREAKF_CTRL_C);
+    }
+}
+
 void jobs_shutdown(void) {
     if (!g_sem) return;
     for (int round = 0; ; round++) {
@@ -168,13 +183,7 @@ void jobs_shutdown(void) {
         }
         IExec->ReleaseSemaphore(g_sem);
         if (running == 0) break;
-        if (round == 0) {
-            for (int i = 0; i < JOB_SLOTS; i++) {
-                if (g_jobs[i].in_use && g_jobs[i].state == JOB_RUNNING) {
-                    jobs_signal(g_jobs[i].id, SIGBREAKF_CTRL_C);
-                }
-            }
-        }
+        jobs_break_running();
         /* DOS replies a job's death message to g_port, inside g_jobs,
          * when the job ends. Freeing either while a job still runs
          * would have that reply write into freed memory. Wait. */

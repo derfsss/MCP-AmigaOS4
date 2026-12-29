@@ -40,6 +40,7 @@
 
 #include "rpc.h"
 #include "conn_ctx.h"
+#include "workers.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -47,6 +48,7 @@
 #include <string.h>
 
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <exec/exec.h>
 #include <exec/tasks.h>
 #include <exec/interrupts.h>
@@ -78,7 +80,13 @@ struct _crash_record {
 };
 
 static struct _crash_record _crash;
-static struct Hook          _hook;
+/* The hook, and code for it that does nothing. Neither is ever freed:
+ * see crashhook_shutdown(). */
+struct _lasting_hook {
+    struct Hook hook;
+    uint32      nothing[2];
+};
+static struct _lasting_hook *_hook = NULL;
 static int8_t               _signal_bit = -1;
 static struct Task         *_main_task  = NULL;
 
@@ -110,6 +118,7 @@ static uint32 _crash_hook_entry(struct Hook *h, APTR object, APTR message) {
 
     _crash.seq++;                  /* odd: being written */
     struct Task *task = (struct Task *)object;
+    workers_note_crash(task);
     const char *src = (task && task->tc_Node.ln_Name) ?
                       task->tc_Node.ln_Name : "<unnamed>";
     size_t i = 0;
@@ -150,9 +159,18 @@ int crashhook_init(void) {
     if (sigbit < 0) return -1;
     _signal_bit = sigbit;
 
-    memset(&_hook, 0, sizeof(_hook));
-    _hook.h_Entry = (uint32(*)())_crash_hook_entry;
-    _hook.h_Data  = NULL;
+    _hook = (struct _lasting_hook *)IExec->AllocVecTags(sizeof(*_hook),
+        AVT_Type, MEMF_EXECUTABLE, AVT_ClearWithValue, 0, TAG_END);
+    if (!_hook) {
+        IExec->FreeSignal((LONG)_signal_bit);
+        _signal_bit = -1;
+        return -1;
+    }
+    _hook->nothing[0] = 0x38600000u;  /* li  r3,0 */
+    _hook->nothing[1] = 0x4E800020u;  /* blr */
+    IExec->CacheClearE(_hook->nothing, sizeof(_hook->nothing),
+                       CACRF_ClearI | CACRF_ClearD);
+    _hook->hook.h_Entry = (uint32(*)())_crash_hook_entry;
 
     /* AddDebugHook(task, hook): register on the given task. Pass our
      * own task so child tasks inherit the hook at creation time per
@@ -160,7 +178,9 @@ int crashhook_init(void) {
      * will automatically inherit the hook"). NULL is also accepted by
      * the kernel but doesn't seem to register the hook globally on
      * AOS 4.1 FE - children don't inherit. */
-    if (!IDebug->AddDebugHook(_main_task, &_hook)) {
+    if (!IDebug->AddDebugHook(_main_task, &_hook->hook)) {
+        IExec->FreeVec(_hook);
+        _hook = NULL;
         IExec->FreeSignal((LONG)_signal_bit);
         _signal_bit = -1;
         return -1;
@@ -174,9 +194,21 @@ int crashhook_exception_count(void) { return _crash.exception_count; }
 int crashhook_registered(void) { return _crash.registered; }
 
 
+/* Before MCPd unloads. The hook is called whenever a task that has it
+ * opens or closes a library, or ends, not only when it crashes. The
+ * shell process that ran MCPd has it, and so has every program that was
+ * started through MCPd, and these may run on for long. Exec has no call
+ * that lists them, so the hook they have stays in memory and from now on
+ * runs code, beside it, that does nothing. */
 void crashhook_shutdown(void) {
-    /* Best-effort de-register: pass NULL hook to clear. */
-    IDebug->AddDebugHook(NULL, NULL);
+    if (_hook) {
+        IDebug->AddDebugHook(_main_task, NULL);
+        _hook->hook.h_Entry = (uint32(*)())(void *)_hook->nothing;
+        _hook = NULL;
+        /* A task may have been interrupted inside the old code. */
+        IDOS->Delay(TICKS_PER_SECOND / 10);
+        _crash.registered = 0;
+    }
     if (_signal_bit >= 0) {
         IExec->FreeSignal((LONG)_signal_bit);
         _signal_bit = -1;

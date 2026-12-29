@@ -1,6 +1,6 @@
 /* discovery.h - LAN-local UDP discovery responder for MCPd.
  *
- * Spawned as a peer task at MCPd startup via CreateNewProcTags.
+ * Runs in its own process (workers.c), started at MCPd startup.
  * Listens on UDP 4323, replies to JSON probes from the host's
  * fleet.discover tool with a JSON announcement carrying server
  * version, advertised method count, hostname, and TCP port.

@@ -106,6 +106,8 @@ mcpd/
     discovery.c/h       UDP discovery responder peer task
     jobs.c, jobs.h      job table for exec.* (32 records), job and
                         worker priorities
+    workers.c/h         the processes for connections and discovery:
+                        started, counted and ended here
     crashhook.c         IDebug crash hook (captures DAR + register
                         state on user-task DSI / ISI faults)
     methods/

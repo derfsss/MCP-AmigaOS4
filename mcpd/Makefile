@@ -60,6 +60,7 @@ SRCS = \
   $(SRC_DIR)/discovery.c \
   $(SRC_DIR)/crashhook.c \
   $(SRC_DIR)/jobs.c \
+  $(SRC_DIR)/workers.c \
   $(METHODS_DIR)/helpers.c \
   $(METHODS_DIR)/amigautil.c \
   $(METHODS_DIR)/proto.c \
