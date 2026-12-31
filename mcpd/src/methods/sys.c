@@ -890,7 +890,7 @@ const char *sys_detect_board(void) {
  *               and calls IExec->IceColdReboot(), which leaves the
  *               hardware as at power-on. If the machine is still there
  *               after 60 seconds, IceColdReboot() is called directly.
- *               The command itself takes about 20 on an A1222.
+ *               The command shuts the disks down first, which can take a while.
  *     "cold"    IExec->ColdReboot(), as before MCPd 2.10.
  *     "auto"    "reboot" on machines that QEMU doesn't emulate (X1000,
  *               X5000, A1222), and "cold" on all others:
