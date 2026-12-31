@@ -103,7 +103,8 @@ static char *sanitize(const char *src, char *dst, size_t dst_cap) {
 }
 
 /* Walk an exec list under Forbid()/Permit(), calling `add_node` for
- * each. Returns a cJSON array. */
+ * each. Returns a cJSON array. Not for the task lists, which change in
+ * interrupts too: see amiga_list_tasks(). */
 typedef void (*node_emit_fn)(struct Node *n, cJSON *arr);
 
 static cJSON *walk_list(struct List *l, node_emit_fn emit) {
@@ -144,26 +145,28 @@ static const char *node_type_name(BYTE t) {
 
 /* ---- sys.tasks ------------------------------------------------- */
 
-static void emit_task(struct Node *n, cJSON *arr) {
-    struct Task *t = (struct Task *)n;
-    char buf[128];
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "name",
-        sanitize(t->tc_Node.ln_Name, buf, sizeof(buf)));
-    cJSON_AddStringToObject(o, "type", node_type_name(t->tc_Node.ln_Type));
-    cJSON_AddNumberToObject(o, "priority", (double)t->tc_Node.ln_Pri);
-    cJSON_AddStringToObject(o, "state", task_state(t->tc_State));
-    cJSON_AddItemToArray(arr, o);
-}
-
 int sys_tasks(cJSON *params, cJSON **out_result, cJSON **out_err) {
-    (void)params; (void)out_err;
-    struct ExecBase *eb = (struct ExecBase *)SysBase;
+    (void)params;
+    int n = 0;
+    struct task_row *rows = amiga_list_tasks(&n);
+    if (!rows) {
+        *out_err = rpc_make_error(MCPD_ERR_INTERNAL,
+                                  "sys.tasks: out of memory", NULL);
+        return 0;
+    }
     cJSON *r = cJSON_CreateObject();
-    cJSON *ready = walk_list(&eb->TaskReady, emit_task);
-    cJSON *wait  = walk_list(&eb->TaskWait,  emit_task);
-    cJSON_AddItemToObject(r, "ready", ready);
-    cJSON_AddItemToObject(r, "waiting", wait);
+    cJSON *ready = cJSON_AddArrayToObject(r, "ready");
+    cJSON *wait  = cJSON_AddArrayToObject(r, "waiting");
+    for (int i = 0; i < n; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", rows[i].name);
+        cJSON_AddStringToObject(o, "type", node_type_name(rows[i].type));
+        cJSON_AddNumberToObject(o, "priority", (double)rows[i].pri);
+        cJSON_AddStringToObject(o, "state",
+                                task_state((BYTE)rows[i].state));
+        cJSON_AddItemToArray(rows[i].ready ? ready : wait, o);
+    }
+    free(rows);
     *out_result = r;
     return 0;
 }

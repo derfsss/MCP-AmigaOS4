@@ -10,6 +10,9 @@
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <dos/dos.h>
+#include <exec/execbase.h>
+#include <exec/lists.h>
+#include <exec/tasks.h>
 
 /* Maximum stdout we capture per command (excess is truncated). 1 MiB. */
 #define AMIGA_CAP_MAX (1u << 20)
@@ -184,4 +187,83 @@ char *amiga_read_output(const char *path, size_t offset, size_t max,
     char *u = amiga_latin1_to_utf8(buf, (size_t)got, NULL);
     free(buf);
     return u;
+}
+
+/* ---- the task lists --------------------------------------------- */
+
+struct task_seen {
+    struct Task  *task;
+    unsigned char type, state, ready;
+    signed char   pri;
+};
+
+/* The caller has interrupts disabled. Returns how many there are, also
+ * when that is more than `cap`. */
+static int collect_tasks(struct List *l, struct task_seen *seen, int n,
+                         int cap, unsigned char ready) {
+    for (struct Node *node = l->lh_Head; node->ln_Succ;
+         node = node->ln_Succ) {
+        if (n < cap) {
+            seen[n].task  = (struct Task *)node;
+            seen[n].type  = node->ln_Type;
+            seen[n].pri   = node->ln_Pri;
+            seen[n].state = ((struct Task *)node)->tc_State;
+            seen[n].ready = ready;
+        }
+        n++;
+    }
+    return n;
+}
+
+/* Forbid() is not enough to walk these lists: a Signal() from an
+ * interrupt moves a task from the waiting to the ready list, and a walk
+ * that stands on that task goes on in the other list. The rest of the
+ * first one is then missing. Nothing may be allocated during the walk
+ * either, as that can wait and so end the Forbid(): tasks were listed
+ * twice. So the pointers are taken with interrupts
+ * disabled, which must be short, and the names are read after that:
+ * under Forbid() no task can end. */
+struct task_row *amiga_list_tasks(int *count) {
+    struct ExecBase *eb = (struct ExecBase *)SysBase;
+    int cap = 256;
+
+    *count = 0;
+    for (;;) {
+        struct task_seen *seen = malloc((size_t)cap * sizeof(*seen));
+        struct task_row  *rows = malloc((size_t)cap * sizeof(*rows));
+        if (!seen || !rows) {
+            free(seen);
+            free(rows);
+            return NULL;
+        }
+        /* Touched now, not while interrupts are off. */
+        memset(seen, 0, (size_t)cap * sizeof(*seen));
+
+        IExec->Forbid();
+        IExec->Disable();
+        int n = collect_tasks(&eb->TaskReady, seen, 0, cap, 1);
+        n = collect_tasks(&eb->TaskWait, seen, n, cap, 0);
+        IExec->Enable();
+        for (int i = 0; i < n && n <= cap; i++) {
+            const char *s = seen[i].task->tc_Node.ln_Name;
+            size_t k = 0;
+            for (; s && s[k] && k < sizeof(rows[i].name) - 1; k++) {
+                unsigned char c = (unsigned char)s[k];
+                rows[i].name[k] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
+            }
+            rows[i].name[k] = '\0';
+            rows[i].type  = seen[i].type;
+            rows[i].pri   = seen[i].pri;
+            rows[i].state = seen[i].state;
+            rows[i].ready = seen[i].ready;
+        }
+        IExec->Permit();
+        free(seen);
+        if (n <= cap) {
+            *count = n;
+            return rows;
+        }
+        free(rows);
+        cap = n + 64;
+    }
 }

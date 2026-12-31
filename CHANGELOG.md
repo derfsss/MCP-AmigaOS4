@@ -1,5 +1,21 @@
 # Change log
 
+## 2.9 — A complete list of tasks (not released)
+
+2.9 includes everything from 2.7 and 2.8, which were never released on
+their own.
+
+### Fixed
+
+- **`sys.tasks` gives each task once.** Now and then an answer had only
+  part of the tasks, or listed many of them twice (seen: 178 for about
+  100). The task lists were read under `Forbid()`, but interrupts change
+  them too, and memory was allocated for the answer while they were
+  read. They are now copied with interrupts disabled, and the answer is
+  made afterwards. `events.wait` with `sys.task` read them in a similar
+  way, so it could report tasks as removed and added again. It also
+  follows up to 512 tasks now, not 128.
+
 ## 2.8 — A clean stop (not released)
 
 2.8 includes everything from 2.7, which was never released on its own.
