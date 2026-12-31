@@ -876,33 +876,65 @@ const char *sys_detect_board(void) {
 
 /* ---- sys.cold_reboot ------------------------------------------ */
 /*
- * Software cold-reboot via IExec->ColdReboot(). Called when SystemTags
+ * Restarts the machine from a small process of its own, so that the
+ * JSON-RPC response is flushed first. It also works when SystemTags
  * NP_Reboot doesn't propagate (running game holding GPU resources,
- * GrimReaper failing to come up, etc.). Spawns a tiny task that
- * sleeps delay_ms then calls ColdReboot, so the JSON-RPC response
- * gets flushed before the machine resets.
+ * GrimReaper failing to come up, etc.).
  *
  * Params:
  *   confirm:  bool, REQUIRED, must be true (gate against accidents)
  *   delay_ms: int, optional, default 500. Time between RPC return
- *             and ColdReboot. Min 100 (response flush). Max 5000.
+ *             and the restart. Min 100 (response flush). Max 5000.
+ *   method:   string, optional, default "auto":
+ *     "reboot"  the command C:Reboot. It shuts the file systems down
+ *               and calls IExec->IceColdReboot(), which leaves the
+ *               hardware as at power-on. If the machine is still there
+ *               after 20 seconds, IceColdReboot() is called directly.
+ *     "cold"    IExec->ColdReboot(), as before MCPd 2.10.
+ *     "auto"    "reboot" on machines that QEMU doesn't emulate (X1000,
+ *               X5000, A1222), and "cold" on all others:
+ *               IceColdReboot() stops a QEMU guest for good. After
+ *               ColdReboot() the graphics card of an A1222 didn't start.
  *
- * Returns: { queued: true, delay_ms: N }
+ * Returns: { queued: true, delay_ms: N, method: "reboot" | "cold" }
  *
- * Note: ColdReboot is not graceful - filesystems are not synced. The
- * caller is expected to have called fs.sync first if they care about
- * disk consistency. For our use case (recovering
- * a wedged guest under autonomous test loops) that's acceptable.
+ * With "cold", filesystems are not synced. The caller is expected to
+ * have called fs.sync first if they care about disk consistency.
  */
 
 #include <exec/tasks.h>
 
 static long _coldreboot_delay_ticks = 25; /* default 500ms = 25 ticks */
 
+static BOOL _coldreboot_ice = FALSE;
+
+/* QEMU has none of these, so they are real machines for sure. */
+static BOOL _never_qemu(void) {
+    const char *b = sys_detect_board();
+    return !strcmp(b, "x1000") || !strcmp(b, "x5000") || !strcmp(b, "a1222");
+}
+
 static void _coldreboot_task_entry(void) {
     /* Wait the configured delay, then trigger cold reboot. The
      * IExec interface pointer is global on AOS4, valid in any task. */
     IDOS->Delay(_coldreboot_delay_ticks);
+    if (_coldreboot_ice) {
+        /* The command asks for RETURN if a file system can't be shut
+         * down. Reading from NIL: answers that at once. */
+        BPTR in  = IDOS->Open("NIL:", MODE_OLDFILE);
+        BPTR out = IDOS->Open("NIL:", MODE_NEWFILE);
+        if (IDOS->SystemTags("C:Reboot",
+                             SYS_Input,  in,
+                             SYS_Output, out,
+                             SYS_Asynch, TRUE,
+                             TAG_DONE) != 0) {
+            if (in)  IDOS->Close(in);
+            if (out) IDOS->Close(out);
+        } else {
+            IDOS->Delay(20 * 50);
+        }
+        IExec->IceColdReboot();
+    }
     IExec->ColdReboot();
     /* Unreachable. */
 }
@@ -912,6 +944,21 @@ int sys_cold_reboot(cJSON *params, cJSON **out_result, cJSON **out_err) {
     if (!cJSON_IsBool(confirm) || !cJSON_IsTrue(confirm)) {
         *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
             "sys.cold_reboot requires confirm:true", NULL);
+        return 0;
+    }
+
+    cJSON *how = cJSON_GetObjectItemCaseSensitive(params, "method");
+    const char *method = cJSON_IsString(how) ? how->valuestring : "auto";
+    if (how && !cJSON_IsNull(how) && !cJSON_IsString(how)) method = "";
+    if (!strcmp(method, "auto")) {
+        _coldreboot_ice = _never_qemu();
+    } else if (!strcmp(method, "reboot")) {
+        _coldreboot_ice = TRUE;
+    } else if (!strcmp(method, "cold")) {
+        _coldreboot_ice = FALSE;
+    } else {
+        *out_err = rpc_make_error(MCPD_ERR_INVPARAMS,
+            "method must be \"auto\", \"reboot\" or \"cold\"", NULL);
         return 0;
     }
 
@@ -943,6 +990,7 @@ int sys_cold_reboot(cJSON *params, cJSON **out_result, cJSON **out_err) {
     cJSON *r = cJSON_CreateObject();
     cJSON_AddTrueToObject(r, "queued");
     cJSON_AddNumberToObject(r, "delay_ms", (double)delay_ms);
+    cJSON_AddStringToObject(r, "method", _coldreboot_ice ? "reboot" : "cold");
     *out_result = r;
     return 0;
 }

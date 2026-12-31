@@ -109,10 +109,19 @@ production scripts.
 
 ### `sys.cold_reboot`
 
-Software cold reboot via `IExec->ColdReboot`. Requires `confirm:
-true`. The response flushes before the reboot fires; clients should
-expect the connection to drop immediately afterwards. Reliable on
-real hardware. **Not** reliable on QEMU AmigaOS 4 guests — the
+Restarts the machine. Requires `confirm: true`. The response flushes
+before the reboot fires; clients should expect the connection to drop
+soon afterwards. `method` chooses how:
+
+- `"reboot"`: the command `C:Reboot`, which leaves the hardware as at
+  power-on. If the machine is still there after 20 seconds, MCPd calls
+  `IExec->IceColdReboot` itself. It stops a QEMU guest for good.
+- `"cold"`: `IExec->ColdReboot`, the only way before MCPd 2.10. After
+  it, the graphics card of an A1222 did not start.
+- `"auto"` (default): `"reboot"` on X1000, X5000 and A1222, `"cold"`
+  on all other machines, because those can be QEMU guests.
+
+**Not** reliable on QEMU AmigaOS 4 guests — the
 guest's reboot path leaves QEMU in an unrecoverable state; kill the
 QEMU process and start a fresh one instead.
 

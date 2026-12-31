@@ -12,7 +12,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 
@@ -617,8 +617,12 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
     async def sys_cold_reboot(
         *,
         target: str | None = None, confirm: bool, delay_ms: int = 500,
+        method: Literal["auto", "reboot", "cold"] = "auto",
     ) -> sys_tool.ColdRebootResult:
-        """Software cold reboot of the guest via IExec->ColdReboot.
+        """Restart the machine by software. method "reboot" uses
+        C:Reboot, which leaves the hardware as at power-on but stops a
+        QEMU guest for good. "cold" uses IExec->ColdReboot. "auto"
+        takes "reboot" on X1000, X5000 and A1222, "cold" elsewhere.
         Requires confirm=true (gate against accidents). Daemon spawns
         a delayed-reboot subtask so the RPC response flushes before
         the machine resets; delay_ms is clamped daemon-side to
@@ -626,6 +630,7 @@ def register_tools(mcp: MCPServer, fleet: Fleet, archive: Archive) -> None:
         recovery from a wedged guest under autonomous test loops."""
         return await sys_tool.sys_cold_reboot(
             fleet, fleet.resolve_target(target), confirm, delay_ms=delay_ms,
+            method=method,
         )
 
     @mcp.tool(name="sys_read_ccsr", title="sys.read_ccsr")

@@ -86,7 +86,7 @@ prerequisites](INSTALL.md#per-feature-prerequisites).
 | `sys.alert_decode` | Decode an arbitrary AmigaOS alert code. |
 | `sys.modules` | Loaded libraries / devices / resources with load base + size, for crash-address mapping. |
 | `sys.crashhook_status` | Diagnostic counters for the daemon's IDebug crash hook (registered, fire count, exception count). |
-| `sys.cold_reboot` | Software cold reboot via `IExec->ColdReboot`. Requires `confirm: true`; the response flushes before the reboot fires. |
+| `sys.cold_reboot` | Restarts the machine, with `C:Reboot` on X1000, X5000 and A1222, and `IExec->ColdReboot` elsewhere (`method` chooses). Requires `confirm: true`; the response flushes before the reboot fires. |
 | `sys.read_ccsr` | Read 32-bit register(s) from the Freescale QorIQ CCSR aperture (CPU PA `0xFE000000+offset`). Supervisor-mode read serialised under `Forbid()` / `Permit()`. Used for SoC introspection on real hardware. |
 | `sys.read_pa` | DANGEROUS supervisor-mode read at an address with no range check. `pa` is used as a 32-bit address (higher bits dropped) through the kernel's current mapping; misuse can crash the connection-handling task (the daemon listener stays up by design). |
 | `sys.tlb_dump` | Dump all 64 TLB1 entries from a P5020 / P1022 target via `tlbre` / MAS registers. |

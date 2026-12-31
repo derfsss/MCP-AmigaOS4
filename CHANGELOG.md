@@ -1,5 +1,18 @@
 # Change log
 
+## 2.10 — A restart as at power-on
+
+### Changed
+
+- **`sys.cold_reboot` uses `C:Reboot` on X1000, X5000 and A1222.** It
+  leaves the hardware as at power-on. After `IExec->ColdReboot`, which
+  MCPd used until now, the graphics card of an A1222 did not start. If
+  the machine is still there after 20 seconds, MCPd calls
+  `IExec->IceColdReboot` itself. All other machines are restarted as
+  before, because `C:Reboot` stops a QEMU guest for good. The new
+  parameter `method` (`auto`, `reboot`, `cold`) chooses one, and the
+  answer says which was used.
+
 ## 2.9 — A complete list of tasks
 
 2.9 includes everything from 2.7 and 2.8, which were never released on

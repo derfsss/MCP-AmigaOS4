@@ -577,12 +577,20 @@ async def sys_alert_decode(
 class ColdRebootResult(BaseModel):
     queued: bool
     delay_ms: int
+    # What the daemon chose. Daemons before 2.10 don't say it: always "cold".
+    method: str = "cold"
 
 
 async def sys_cold_reboot(
     fleet: Fleet, target: str, confirm: bool, delay_ms: int = 500,
+    method: str = "auto",
 ) -> ColdRebootResult:
-    """Software cold reboot via IExec->ColdReboot.
+    """Restart by software: with C:Reboot or IExec->ColdReboot.
+
+    `method` is "reboot" (C:Reboot, the hardware is as at power-on; it
+    stops a QEMU guest for good), "cold" (IExec->ColdReboot) or "auto":
+    "reboot" on X1000, X5000 and A1222, "cold" elsewhere. Daemons before
+    2.10 ignore it and always do "cold".
 
     The daemon spawns a tiny delayed-reboot subtask so the JSON-RPC
     reply flushes before the machine resets. `confirm` must be true
@@ -592,7 +600,11 @@ async def sys_cold_reboot(
     """
     raw = await fleet.mcpd(target).request(
         "sys.cold_reboot",
-        {"confirm": bool(confirm), "delay_ms": int(delay_ms)},
+        {
+            "confirm": bool(confirm),
+            "delay_ms": int(delay_ms),
+            "method": method,
+        },
     )
     return ColdRebootResult.model_validate(raw)
 
