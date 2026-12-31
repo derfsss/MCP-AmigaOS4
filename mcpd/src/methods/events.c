@@ -25,6 +25,8 @@
  */
 
 #include "../rpc.h"
+#include "../workers.h"
+#include "amigautil.h"
 #include "methods.h"
 
 #include <stdint.h>
@@ -40,43 +42,22 @@
 
 #define POLL_PERIOD_MS  200
 #define MAX_TIMEOUT_MS  60000
-#define MAX_TASK_NAMES  128
+#define MAX_TASK_NAMES  512
 #define TASK_NAME_LEN   80
 
 
-static char *_sanitize_str(const char *src, char *dst, size_t cap) {
-    if (!src) src = "";
-    size_t n = 0;
-    while (src[n] && n < cap - 1) {
-        unsigned char c = (unsigned char)src[n];
-        dst[n] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
-        n++;
-    }
-    dst[n] = '\0';
-    return dst;
-}
-
-
-/* Snapshot up to MAX_TASK_NAMES task names from both Ready + Wait
- * lists into `out`. Caller must hold Forbid. Returns the count. */
+/* Snapshot up to MAX_TASK_NAMES task names into `out`. Returns the
+ * count, or -1 when out of memory. */
 static int _snapshot_task_names(char (*out)[TASK_NAME_LEN]) {
-    struct ExecBase *eb = (struct ExecBase *)SysBase;
     int n = 0;
-    char tmp[TASK_NAME_LEN];
-    /* Ready list. */
-    for (struct Node *node = eb->TaskReady.lh_Head;
-         node->ln_Succ != NULL && n < MAX_TASK_NAMES;
-         node = node->ln_Succ) {
-        _sanitize_str(node->ln_Name, tmp, sizeof(tmp));
-        memcpy(out[n++], tmp, TASK_NAME_LEN);
+    struct task_row *rows = amiga_list_tasks(&n);
+    if (!rows) return -1;
+    if (n > MAX_TASK_NAMES) n = MAX_TASK_NAMES;
+    for (int i = 0; i < n; i++) {
+        memcpy(out[i], rows[i].name, TASK_NAME_LEN);
+        out[i][TASK_NAME_LEN - 1] = '\0';
     }
-    /* Wait list. */
-    for (struct Node *node = eb->TaskWait.lh_Head;
-         node->ln_Succ != NULL && n < MAX_TASK_NAMES;
-         node = node->ln_Succ) {
-        _sanitize_str(node->ln_Name, tmp, sizeof(tmp));
-        memcpy(out[n++], tmp, TASK_NAME_LEN);
-    }
+    free(rows);
     return n;
 }
 
@@ -144,9 +125,13 @@ int events_wait(cJSON *params, cJSON **out_result, cJSON **out_err) {
                                       "events.wait: out of memory", NULL);
             return 0;
         }
-        IExec->Forbid();
         prev_count = _snapshot_task_names(prev_tasks);
-        IExec->Permit();
+        if (prev_count < 0) {
+            free(prev_tasks); free(cur_tasks);
+            *out_err = rpc_make_error(MCPD_ERR_INTERNAL,
+                                      "events.wait: out of memory", NULL);
+            return 0;
+        }
     }
 
     cJSON *events = cJSON_CreateArray();
@@ -162,6 +147,7 @@ int events_wait(cJSON *params, cJSON **out_result, cJSON **out_err) {
         elapsed += POLL_PERIOD_MS;
 
         /* Bail early on Ctrl-C. */
+        if (workers_stopping()) break;
         if (IExec->SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) break;
 
         if (want_alert || want_excpt) {
@@ -221,10 +207,8 @@ int events_wait(cJSON *params, cJSON **out_result, cJSON **out_err) {
         }
 
         if (want_task) {
-            int cur_count = 0;
-            IExec->Forbid();
-            cur_count = _snapshot_task_names(cur_tasks);
-            IExec->Permit();
+            int cur_count = _snapshot_task_names(cur_tasks);
+            if (cur_count < 0) continue;    /* no memory just now */
 
             /* Added: in cur but not in prev. */
             for (int i = 0; i < cur_count; i++) {

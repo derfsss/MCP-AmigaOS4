@@ -3,6 +3,7 @@
 #include "../rpc.h"
 #include "../conn_ctx.h"
 #include "../jobs.h"
+#include "../workers.h"
 #include "amigautil.h"
 #include "methods.h"  /* pulls in cJSON.h */
 
@@ -251,7 +252,7 @@ int exec_cmd(cJSON *params, cJSON **out_result, cJSON **out_err) {
             streamed_to += raw;
         }
         if (ji.state == JOB_EXITED) break;
-        if (waited_ms >= timeout_ms) break;
+        if (waited_ms >= timeout_ms || workers_stopping()) break;
         IDOS->Delay(EXEC_POLL_TICKS);
         waited_ms += EXEC_POLL_TICKS * 1000 / TICKS_PER_SECOND;
     }
@@ -431,7 +432,8 @@ int exec_kill(cJSON *params, cJSON **out_result, cJSON **out_err) {
             *out_err = _unknown_job(id);
             return 0;
         }
-        if (ji.state == JOB_EXITED || !sent || waited >= wait_ms) break;
+        if (ji.state == JOB_EXITED || !sent || waited >= wait_ms ||
+            workers_stopping()) break;
         IDOS->Delay(EXEC_POLL_TICKS);
         waited += EXEC_POLL_TICKS * 1000 / TICKS_PER_SECOND;
     }

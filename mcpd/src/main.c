@@ -26,6 +26,7 @@
 #include "discovery.h"
 #include "conn_ctx.h"
 #include "jobs.h"
+#include "workers.h"
 
 extern void applib_register(void);
 extern void applib_shutdown(void);
@@ -229,7 +230,8 @@ extern uint32_t crashhook_seq(void);
  * idle-poll loop: when the socket is readable, dispatch the request
  * normally; on timeout, emit any pending server-push notifications
  * (events.subscribe topics that changed) + drain the crash hook.
- * Returns when the client disconnects or a frame error occurs.
+ * Returns when the client disconnects, a frame error occurs or MCPd
+ * is stopping (CTRL-C from workers_stop() ends the WaitSelect).
  *
  * Multi-client note: this runs in a child Process
  * spawned per accepted connection. The crashhook signal mask is
@@ -245,7 +247,7 @@ static void handle_connection(int sock) {
     struct conn_ctx *ctx = mcpd_conn_ctx();
     struct SocketIFace *isk = ctx && ctx->isocket ? ctx->isocket : ISocket;
 
-    for (;;) {
+    while (!workers_stopping()) {
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(sock, &rfds);
@@ -305,9 +307,8 @@ static void handle_connection(int sock) {
 
 /* ---- multi-client: spawn-per-connection worker ---------------- */
 
-/* Entry point for a per-connection child Process spawned via
- * CreateNewProcTags. The inherited socket id is passed through
- * NP_UserData / tc_UserData (we set it to the int32 id pre-spawn).
+/* What a per-connection worker process runs (workers.c), with the id
+ * of the socket the parent released for it.
  * The child opens its own bsdsocket interface (bsdsocket maintains
  * task-local state, so it cannot reuse the parent's), claims the
  * inherited fd, runs handle_connection(), and exits.
@@ -326,36 +327,10 @@ static void handle_connection(int sock) {
  * sys.crashhook_status (exception_count), sys.lastalert, then
  * exec.cmd C:DumpDebugBuffer for the full register/stack dump. */
 
-/* Live connection workers, capped at MCPD_MAX_CLIENTS.
- *
- * The child Processes share the parent's data segment, so this is one
- * counter for the whole daemon. AmigaOS 4 runs one core, so Forbid()
- * is enough to make the read-modify-write indivisible -- no atomics
- * needed, and the critical section is three instructions long.
- *
- * The parent claims a slot before spawning; the child releases it at
- * the end of client_task_entry, after handle_connection returns. The
- * child's early returns (no bsdsocket interface, ObtainSocket failed)
- * and a handler killed by a crash do not reach that line, so each of
- * those leaves its slot claimed. */
-static int g_live_clients = 0;
-
-static int client_slot_claim(void) {
-    int ok;
-    IExec->Forbid();
-    ok = (g_live_clients < MCPD_MAX_CLIENTS);
-    if (ok) g_live_clients++;
-    IExec->Permit();
-    return ok;
-}
-
-static void client_slot_release(void) {
-    IExec->Forbid();
-    if (g_live_clients > 0) g_live_clients--;
-    IExec->Permit();
-}
-
-static void client_task_entry(void) {
+/* Connection workers are capped at MCPD_MAX_CLIENTS (workers.c). A
+ * worker's slot is free again once its process has ended, whichever
+ * way it returned; one that crashed keeps its slot. */
+static void client_task_entry(int32 socket_id) {
     struct Task *self = IExec->FindTask(NULL);
 
     /* Suppress AmigaDOS requesters for this process. A bare DOS
@@ -371,27 +346,15 @@ static void client_task_entry(void) {
     struct Process *me = (struct Process *)self;
     me->pr_WindowPtr = (APTR)-1;
 
-    /* tc_UserData was set to the inherited socket id by the parent
-     * before CreateNewProcTags returned. Pull it out, then overwrite
-     * with our conn_ctx so frame.c can find our ISocket. */
-    int32 socket_id = (int32)(intptr_t)self->tc_UserData;
-
     struct conn_ctx ctx = { 0 };
     /* Crashes from before this connection are not sent to it. */
     ctx.crash_seen = crashhook_seq();
-    /* Every return below releases the worker slot the parent claimed
-     * for us; an early return that skipped it used to leak the slot
-     * towards MCPD_MAX_CLIENTS. */
     ctx.socket_base = IExec->OpenLibrary("bsdsocket.library", 4);
-    if (!ctx.socket_base) {
-        client_slot_release();
-        return;
-    }
+    if (!ctx.socket_base) return;
     ctx.isocket = (struct SocketIFace *)IExec->GetInterface(
         ctx.socket_base, "main", 1, NULL);
     if (!ctx.isocket) {
         IExec->CloseLibrary(ctx.socket_base);
-        client_slot_release();
         return;
     }
 
@@ -400,7 +363,6 @@ static void client_task_entry(void) {
     if (ctx.fd < 0) {
         IExec->DropInterface((struct Interface *)ctx.isocket);
         IExec->CloseLibrary(ctx.socket_base);
-        client_slot_release();
         return;
     }
 
@@ -460,7 +422,7 @@ static void client_task_entry(void) {
     ctx.nbio = ctx.isocket->IoctlSocket(ctx.fd, FIONBIO, (char *)&nbio) == 0;
 
     /* Wire the conn_ctx into tc_UserData so frame.c's _isk() finds
-     * us. (Replaces the inherited socket_id we read above.) */
+     * us. */
     self->tc_UserData = &ctx;
 
     handle_connection(ctx.fd);
@@ -470,16 +432,12 @@ static void client_task_entry(void) {
     ctx.isocket->CloseSocket(ctx.fd);
     IExec->DropInterface((struct Interface *)ctx.isocket);
     IExec->CloseLibrary(ctx.socket_base);
-    client_slot_release();
 }
 
 /* Spawn a child Process to handle `client_fd`. Releases the fd from
  * the parent's task into the global socket namespace, then passes
- * the released id to the child via NP_UserData. Returns 0 on success,
- * -1 if the spawn failed (caller should close the fd as a fallback).
- *
- * Stack: 65536 - matches discovery's worker, comfortable headroom for
- * the deepest method handler call chain. */
+ * the released id to the child. Returns 0 on success, -1 if the spawn
+ * failed (caller should close the fd as a fallback). */
 static int spawn_client_worker(int client_fd) {
     int32 id = ISocket->ReleaseSocket(client_fd, -1);
     if (id < 0) {
@@ -488,29 +446,13 @@ static int spawn_client_worker(int client_fd) {
         return -1;
     }
 
-    /* CreateNewProcTags accepts NP_UserData which sets pr_UserData on
-     * the spawned Process. Our entry function reads tc_UserData
-     * (Task struct field), and AOS4 sets tc_UserData == pr_UserData
-     * for new Processes per the autodoc. */
-    struct Process *p = IDOS->CreateNewProcTags(
-        NP_Entry,        (Tag)client_task_entry,
-        NP_Name,         (Tag)"MCPd Client",
-        NP_StackSize,    65536,
-        /* +1, above ordinary programs, so one spinning at priority 0
-         * can't starve MCPd (seen on the X5000). Commands a worker
-         * starts run lower, as jobs (-2 by default, 0 at most). Idle
-         * clients sleep in WaitSelect (200 ms ticks) so this only
-         * matters during active RPC work. */
-        NP_Priority,     jobs_worker_priority(),
-        NP_UserData,     (Tag)(intptr_t)id,
-        NP_Output,       (Tag)ZERO,
-        NP_Input,        (Tag)ZERO,
-        NP_Error,        (Tag)ZERO,
-        NP_CloseOutput,  FALSE,
-        NP_CloseInput,   FALSE,
-        NP_CloseError,   FALSE,
-        TAG_DONE);
-    if (!p) {
+    /* +1, above ordinary programs, so one spinning at priority 0 can't
+     * starve MCPd (seen on the X5000). Commands a worker starts run
+     * lower, as jobs (-2 by default, 0 at most). Idle clients sleep in
+     * WaitSelect (200 ms ticks) so this only matters during active RPC
+     * work. */
+    if (worker_start(client_task_entry, id, "MCPd Client",
+                     jobs_worker_priority()) != 0) {
         /* Spawn failed - try to take the fd back so we can close it. */
         int back = ISocket->ObtainSocket(id, AF_INET, SOCK_STREAM, 0);
         if (back >= 0) ISocket->CloseSocket(back);
@@ -596,6 +538,16 @@ int main(int argc, char **argv) {
         IDOS->Printf("MCPd: job table unavailable - exec.* will fail\n");
     }
 
+    /* Slots for the connection workers and the discovery responder. */
+    if (workers_init() != 0) {
+        IExec->DebugPrintF("[MCPd] startup_failed version=%s "
+                           "reason=memory\n", MCPD_VERSION);
+        jobs_shutdown();
+        close_z_lib();
+        close_socket_lib();
+        return 1;
+    }
+
     /* Bind now so a port clash fails immediately, before any of the
      * subsystems below are built. Accepting comes later. */
     int listen_sock = make_bound_socket(port);
@@ -603,6 +555,8 @@ int main(int argc, char **argv) {
         IExec->DebugPrintF("[MCPd] startup_failed version=%s "
                            "reason=bind port=%lu\n",
                            MCPD_VERSION, (unsigned long)port);
+        workers_stop();
+        jobs_shutdown();
         close_z_lib();
         close_socket_lib();
         return 1;
@@ -642,7 +596,10 @@ int main(int argc, char **argv) {
                            "reason=listen port=%lu\n",
                            MCPD_VERSION, (unsigned long)port);
         ISocket->CloseSocket(listen_sock);
+        workers_stop();
+        jobs_shutdown();
         applib_shutdown();
+        crashhook_shutdown();
         close_z_lib();
         close_socket_lib();
         return 1;
@@ -701,7 +658,7 @@ int main(int argc, char **argv) {
          * the honest signal: the client sees the close immediately
          * and can retry, whereas accepting it would queue work the
          * daemon has no room for. */
-        if (!client_slot_claim()) {
+        if (!workers_room()) {
             IExec->DebugPrintF("[MCPd] refused connection: %d workers "
                                "already live (max %d)\n",
                                MCPD_MAX_CLIENTS, MCPD_MAX_CLIENTS);
@@ -715,7 +672,6 @@ int main(int argc, char **argv) {
              * back and accept the next connection. */
             IDOS->Printf("MCPd: spawn_client_worker failed; "
                          "dropping connection\n");
-            client_slot_release();
             ISocket->CloseSocket(client);
         }
         /* spawn_client_worker has either handed the fd to the child
@@ -726,10 +682,15 @@ int main(int argc, char **argv) {
     }
 
     ISocket->CloseSocket(listen_sock);
+    /* The connection workers and the discovery responder run code of this
+     * binary and use everything freed below, so they end first. */
+    workers_stop();
     /* Jobs reply to memory in this binary, so it must not unload while
      * any still run: jobs_shutdown breaks them and waits. */
     jobs_shutdown();
     applib_shutdown();
+    /* The programs that MCPd started may still be running. */
+    crashhook_shutdown();
     close_z_lib();
     close_socket_lib();
     IDOS->Printf("MCPd: shutdown\n");

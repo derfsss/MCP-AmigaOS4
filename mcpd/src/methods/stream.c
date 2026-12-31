@@ -37,6 +37,7 @@
 
 #include "../conn_ctx.h"
 #include "../rpc.h"
+#include "../workers.h"
 #include "methods.h"
 #include "../crc32.h"
 #include "../frame.h"
@@ -300,6 +301,10 @@ int mcpd_stream_run(struct conn_ctx *ctx) {
     }
 
     while (rc == 0 && rem > 0) {
+        if (workers_stopping()) {
+            rc = -1;
+            break;
+        }
         uint32 want = rem < (long long)STREAM_BUF ? (uint32)rem : STREAM_BUF;
         if (dir == MCPD_STREAM_GET) {
             LONG got = IDOS->Read(ctx->stream.fh, buf, (LONG)want);

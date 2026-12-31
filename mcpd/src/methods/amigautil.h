@@ -29,4 +29,18 @@ char *amiga_latin1_to_utf8(const char *src, size_t n, size_t *out_n);
 char *amiga_read_output(const char *path, size_t offset, size_t max,
                         size_t *raw_n, size_t *total);
 
+/* One task or process, as it was at the moment of the look. */
+struct task_row {
+    char  name[128];            /* printable ASCII, others as '?' */
+    unsigned char type;         /* ln_Type */
+    signed char   pri;
+    unsigned char state;        /* tc_State */
+    unsigned char ready;        /* 1: on the ready list, 0: waiting */
+};
+
+/* All tasks but the calling one, the ready ones first. Returns a
+ * malloc'd array (caller frees) and its length in *count, or NULL when
+ * out of memory. */
+struct task_row *amiga_list_tasks(int *count);
+
 #endif
