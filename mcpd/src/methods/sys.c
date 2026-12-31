@@ -889,7 +889,8 @@ const char *sys_detect_board(void) {
  *     "reboot"  the command C:Reboot. It shuts the file systems down
  *               and calls IExec->IceColdReboot(), which leaves the
  *               hardware as at power-on. If the machine is still there
- *               after 20 seconds, IceColdReboot() is called directly.
+ *               after 60 seconds, IceColdReboot() is called directly.
+ *               The command itself takes about 20 on an A1222.
  *     "cold"    IExec->ColdReboot(), as before MCPd 2.10.
  *     "auto"    "reboot" on machines that QEMU doesn't emulate (X1000,
  *               X5000, A1222), and "cold" on all others:
@@ -931,7 +932,7 @@ static void _coldreboot_task_entry(void) {
             if (in)  IDOS->Close(in);
             if (out) IDOS->Close(out);
         } else {
-            IDOS->Delay(20 * 50);
+            IDOS->Delay(60 * 50);
         }
         IExec->IceColdReboot();
     }

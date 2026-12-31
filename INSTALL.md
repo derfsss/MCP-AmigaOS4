@@ -114,7 +114,8 @@ before the reboot fires; clients should expect the connection to drop
 soon afterwards. `method` chooses how:
 
 - `"reboot"`: the command `C:Reboot`, which leaves the hardware as at
-  power-on. If the machine is still there after 20 seconds, MCPd calls
+  power-on. It shuts the disks down first, which takes about 20
+  seconds on an A1222. If the machine is still there after 60, MCPd calls
   `IExec->IceColdReboot` itself. It stops a QEMU guest for good.
 - `"cold"`: `IExec->ColdReboot`, the only way before MCPd 2.10. After
   it, the graphics card of an A1222 did not start.
