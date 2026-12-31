@@ -1,6 +1,6 @@
 # Change log
 
-## 2.9 — A complete list of tasks (not released)
+## 2.9 — A complete list of tasks
 
 2.9 includes everything from 2.7 and 2.8, which were never released on
 their own.
@@ -16,7 +16,7 @@ their own.
   way, so it could report tasks as removed and added again. It also
   follows up to 512 tasks now, not 128.
 
-## 2.8 — A clean stop (not released)
+## 2.8 — A clean stop (never released on its own; ships in 2.9)
 
 2.8 includes everything from 2.7, which was never released on its own.
 
@@ -38,7 +38,7 @@ their own.
   practice stopping MCPd, or its restart by MCPd-Watchdog, could take
   the whole machine down.
 
-## 2.7 — Modifier keys, held buttons, restore points (not released)
+## 2.7 — Modifier keys, held buttons, restore points (never released on its own; ships in 2.9)
 
 2.7 includes everything from 2.6, which was never released on its
 own. A 2.6 daemon has the screen methods but none of the input
@@ -76,7 +76,7 @@ changes below.
   stopped. New
   optional `[paths] qemu_img` (default: beside `qemu_binary`).
 
-## 2.6 — Several screens (never released on its own; ships in 2.7)
+## 2.6 — Several screens (never released on its own; ships in 2.9)
 
 ### Added
 
